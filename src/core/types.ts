@@ -76,6 +76,14 @@ export interface TileResponse {
   etag?: string;
 }
 
+export interface SourceStats {
+  rangeRequests: number;
+  bytesTransferred: number;
+  tileRequests: number;
+  leafCacheHits: number;
+  leafCacheMisses: number;
+}
+
 export type YScheme = 'tms' | 'xyz';
 
 export type TileFormat = 'terrain' | 'webp' | 'png' | 'jpeg' | 'glb' | 'mvt';

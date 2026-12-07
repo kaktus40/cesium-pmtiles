@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   Compression,
   createSqlJsHttpvfsAdapter,
+  decodeQuantizedMesh,
   flipY,
   installPMTilesResourceHook,
   parseHeader,
@@ -355,5 +356,106 @@ describe('installPMTilesResourceHook (Mode B)', () => {
     } finally {
       uninstall();
     }
+  });
+});
+
+function zigZagEncode(n: number): number {
+  return (n << 1) ^ (n >> 31);
+}
+
+describe('QuantizedMesh Decoder, MVT, warmup() & getStats()', () => {
+  it('decodes quantized-mesh-1.0 binary with zig-zag vertices, high-water indices, and normals extension', () => {
+    // 3 vertices forming 1 triangle + 6-byte oct-normals extension (id=1)
+    const buf = new ArrayBuffer(88 + 4 + 3 * 3 * 2 + 4 + 3 * 2 + 4 * 4 + 5 + 6);
+    const view = new DataView(buf);
+    view.setFloat64(0, 100, true);
+    view.setFloat32(24, -10.5, true);
+    view.setFloat32(28, 250.25, true);
+    view.setFloat64(56, 500, true);
+    view.setUint32(88, 3, true); // vertexCount = 3
+
+    let cursor = 92;
+    const us = [0, 32767, 0];
+    const vs = [0, 0, 32767];
+    const hs = [100, 200, 150];
+    for (const arr of [us, vs, hs]) {
+      let prev = 0;
+      for (const val of arr) {
+        view.setUint16(cursor, zigZagEncode(val - prev) & 0xffff, true);
+        prev = val;
+        cursor += 2;
+      }
+    }
+
+    view.setUint32(cursor, 1, true); // triangleCount = 1
+    cursor += 4;
+    // high-water encoded indices [0, 1, 2] -> codes [0, 0, 0]
+    view.setUint16(cursor, 0, true);
+    view.setUint16(cursor + 2, 0, true);
+    view.setUint16(cursor + 4, 0, true);
+    cursor += 6;
+
+    // 4 empty edge index lists (west, south, east, north)
+    for (let i = 0; i < 4; i++) {
+      view.setUint32(cursor, 0, true);
+      cursor += 4;
+    }
+
+    // Extension id=1 (oct-encoded normals), length=6
+    view.setUint8(cursor, 1);
+    view.setUint32(cursor + 1, 6, true);
+    cursor += 5;
+    new Uint8Array(buf, cursor, 6).set([1, 2, 3, 4, 5, 6]);
+
+    const mesh = decodeQuantizedMesh(buf);
+    expect(mesh.minimumHeight).toBeCloseTo(-10.5);
+    expect(mesh.maximumHeight).toBeCloseTo(250.25);
+    expect(Array.from(mesh.quantizedVertices)).toEqual([0, 32767, 0, 0, 0, 32767, 100, 200, 150]);
+    expect(Array.from(mesh.indices)).toEqual([0, 1, 2]);
+    expect(Array.from(mesh.encodedNormals!)).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  it('serves MVT vector tiles via PMTilesSwRouter and tracks stats/warmup', async () => {
+    const mvtPayload = new Uint8Array([0x1a, 0x05, 0x76, 0x65, 0x63, 0x74, 0x31]);
+    const archiveBytes = buildPMTilesBuffer({
+      tiles: [{ tileId: zxyToTileId(1, 0, 1), data: mvtPayload }],
+      tileType: TileType.Mvt,
+      useLeafDir: true,
+    });
+
+    const mockFetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const range = (init?.headers as Record<string, string>)?.Range ?? '';
+      const [, s, e] = /bytes=(\d+)-(\d+)/.exec(range)!;
+      const start = Number(s);
+      const end = Math.min(Number(e), archiveBytes.byteLength - 1);
+      return new Response(archiveBytes.slice(start, end + 1), {
+        status: 206,
+        headers: { 'Content-Range': `bytes ${start}-${end}/${archiveBytes.byteLength}` },
+      });
+    });
+
+    const source = new ShardedPMTilesSource(
+      { url: 'https://cdn.example/vectors.pmtiles', tileFormat: 'mvt', yScheme: 'xyz' },
+      { fetchImpl: mockFetch as unknown as typeof fetch },
+    );
+
+    await source.warmup();
+    expect(source.getStats().rangeRequests).toBe(1);
+
+    await source.getTile(1, 0, 1, 'xyz');
+    await source.getTile(1, 0, 1, 'xyz');
+    const stats = source.getStats();
+    expect(stats.tileRequests).toBe(2);
+    expect(stats.leafCacheMisses).toBe(1);
+    expect(stats.leafCacheHits).toBe(1);
+
+    const router = new PMTilesSwRouter({
+      fetchImpl: mockFetch as unknown as typeof fetch,
+      datasets: { vectors: { url: 'https://cdn.example/vectors.pmtiles', tileFormat: 'mvt' } },
+    });
+    const resp = await router.handleRequest(new Request('http://localhost/__pmtiles__/vectors/1/0/1.mvt'));
+    expect(resp.status).toBe(200);
+    expect(resp.headers.get('Content-Type')).toBe('application/vnd.mapbox-vector-tile');
+    expect(new Uint8Array(await resp.arrayBuffer())).toEqual(mvtPayload);
   });
 });

@@ -6,6 +6,7 @@ import {
   DatasetConfig,
   PMTilesHeader,
   ShardsManifest,
+  SourceStats,
   TileResponse,
   YScheme,
 } from './types';
@@ -151,6 +152,36 @@ export class ShardedPMTilesSource {
     for (const archive of this.archives) {
       archive.invalidate();
     }
+  }
+
+  /**
+   * Preload headers and root directories for all shards in parallel.
+   */
+  async warmup(): Promise<void> {
+    await this.init();
+    await Promise.all(this.archives.map((archive) => archive.getHeader()));
+  }
+
+  /**
+   * Aggregate HTTP Range and cache statistics across all shards.
+   */
+  getStats(): SourceStats {
+    const totals: SourceStats = {
+      rangeRequests: 0,
+      bytesTransferred: 0,
+      tileRequests: 0,
+      leafCacheHits: 0,
+      leafCacheMisses: 0,
+    };
+    for (const archive of this.archives) {
+      const s = archive.getStats();
+      totals.rangeRequests += s.rangeRequests;
+      totals.bytesTransferred += s.bytesTransferred;
+      totals.tileRequests += s.tileRequests;
+      totals.leafCacheHits += s.leafCacheHits;
+      totals.leafCacheMisses += s.leafCacheMisses;
+    }
+    return totals;
   }
 
   private async loadSource(): Promise<void> {

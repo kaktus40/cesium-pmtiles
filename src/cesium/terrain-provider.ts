@@ -1,4 +1,5 @@
 import { decompressGzip, isGzipBytes, ShardedPMTilesSource, YScheme } from '../core';
+import { decodeQuantizedMesh } from './quantized-mesh';
 
 export interface PMTilesTerrainProviderOptions {
   source: ShardedPMTilesSource;
@@ -97,13 +98,31 @@ export class PMTilesTerrainProvider {
       bytes = await decompressGzip(bytes, this.source.config.decompressGzip);
     }
 
-    const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-    return this.Cesium.QuantizedMeshTerrainData.fromBuffer
-      ? this.Cesium.QuantizedMeshTerrainData.fromBuffer(buffer)
-      : new this.Cesium.QuantizedMeshTerrainData({
-          buffer,
-          childTileMask: 15,
-          createdByUpsampling: false,
-        });
+    const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+    const mesh = decodeQuantizedMesh(buffer);
+
+    return new this.Cesium.QuantizedMeshTerrainData({
+      quantizedVertices: mesh.quantizedVertices,
+      indices: mesh.indices,
+      minimumHeight: mesh.minimumHeight,
+      maximumHeight: mesh.maximumHeight,
+      boundingSphere: new this.Cesium.BoundingSphere(
+        new this.Cesium.Cartesian3(...mesh.boundingSphereCenter),
+        mesh.boundingSphereRadius,
+      ),
+      horizonOcclusionPoint: new this.Cesium.Cartesian3(...mesh.horizonOcclusionPoint),
+      westIndices: mesh.westIndices,
+      southIndices: mesh.southIndices,
+      eastIndices: mesh.eastIndices,
+      northIndices: mesh.northIndices,
+      westSkirtHeight: 0,
+      southSkirtHeight: 0,
+      eastSkirtHeight: 0,
+      northSkirtHeight: 0,
+      childTileMask: 15,
+      encodedNormals: mesh.encodedNormals,
+      waterMask: mesh.waterMask,
+      createdByUpsampling: false,
+    });
   }
 }

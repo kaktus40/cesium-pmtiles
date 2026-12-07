@@ -52,7 +52,7 @@ Service Worker
   Intercepts `/__pmtiles__/<alias>/...` and returns standard HTTP responses (`200` or `404` when missing). Bundled as a standalone **IIFE** (`dist/pmtiles-sw.js`) for full cross-browser compatibility (including Firefox).
 - **Mode B — Direct Providers (`src/cesium/`)** *(When Service Workers are unavailable, e.g., non-HTTPS or Private Browsing)*:
   - [imagery-provider.ts](../src/cesium/imagery-provider.ts): `PMTilesImageryProvider` (`createImageBitmap`).
-  - [terrain-provider.ts](../src/cesium/terrain-provider.ts): `PMTilesTerrainProvider`.
+  - [terrain-provider.ts](../src/cesium/terrain-provider.ts) & [quantized-mesh.ts](../src/cesium/quantized-mesh.ts): `PMTilesTerrainProvider` with built-in `quantized-mesh-1.0` binary decoder (`decodeQuantizedMesh`).
   - [resource-hook.ts](../src/cesium/resource-hook.ts): `installPMTilesResourceHook` for `pmtiles://<alias>/...` URLs.
 
 ---
@@ -80,7 +80,10 @@ npm run test:watch
 - `dist/cesium/index.js` + `dist/cesium/index.d.ts` (direct providers)
 - `dist/pmtiles-sw.js` (standalone IIFE Service Worker)
 
-The [ci.yml](../.github/workflows/ci.yml) workflow automatically runs these checks and uploads `dist/` as a downloadable GitHub Actions artifact (`cesium-pmtiles-dist`).
+The [ci.yml](../.github/workflows/ci.yml) workflow automatically runs these checks and uploads `dist/` as a downloadable GitHub Actions artifact (`cesium-pmtiles-dist`), while [release.yml](../.github/workflows/release.yml) creates a GitHub Release (and publishes to npm when `NPM_TOKEN` is configured) on `v*` tags.
+
+### Observability & Preloading
+`ShardedPMTilesSource` exposes `warmup()` (preloads all shard headers and root directories in parallel) and `getStats()` (`rangeRequests`, `bytesTransferred`, `tileRequests`, `leafCacheHits`, `leafCacheMisses`).
 
 ---
 

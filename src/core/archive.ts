@@ -5,6 +5,7 @@ import {
   DecompressFn,
   DirEntry,
   PMTilesHeader,
+  SourceStats,
   TileResponse,
   TileType,
 } from './types';
@@ -173,6 +174,13 @@ export class PMTilesArchive {
   private initialBuffer: ArrayBuffer | null = null;
   private metadataCache: unknown | undefined;
   private initPromise: Promise<void> | null = null;
+  private stats: SourceStats = {
+    rangeRequests: 0,
+    bytesTransferred: 0,
+    tileRequests: 0,
+    leafCacheHits: 0,
+    leafCacheMisses: 0,
+  };
 
   constructor(
     public readonly url: string,
@@ -181,6 +189,23 @@ export class PMTilesArchive {
     this.fetcher = options.fetcher ?? new RangeFetcher();
     this.leafCache = new LruCache(options.leafCacheSize ?? DEFAULT_LEAF_CACHE_SIZE);
     this.decompressFallback = options.decompressGzip;
+  }
+
+  getStats(): SourceStats {
+    return { ...this.stats };
+  }
+
+  private async trackedFetchRange(
+    start: bigint,
+    end: bigint,
+    etag?: string,
+  ) {
+    this.stats.rangeRequests++;
+    const res = await this.fetcher.fetchRange(this.url, start, end, { etag });
+    if (res) {
+      this.stats.bytesTransferred += res.data.byteLength;
+    }
+    return res;
   }
 
   /**
@@ -228,9 +253,7 @@ export class PMTilesArchive {
           Number(header.jsonMetadataBytes),
         );
       } else {
-        const res = await this.fetcher.fetchRange(this.url, metaStart, metaEnd, {
-          etag: header.etag,
-        });
+        const res = await this.trackedFetchRange(metaStart, metaEnd, header.etag);
         if (!res) {
           throw new Error(`Missing JSON metadata range for ${this.url}`);
         }
@@ -249,6 +272,7 @@ export class PMTilesArchive {
   }
 
   async getTile(tileId: bigint): Promise<TileResponse | null> {
+    this.stats.tileRequests++;
     return this.withPreconditionRetry(async () => {
       await this.ensureInitialized();
       const header = this.header!;
@@ -268,9 +292,7 @@ export class PMTilesArchive {
 
           const start = header.tileDataOffset + entry.offset;
           const end = start + BigInt(entry.length) - 1n;
-          const res = await this.fetcher.fetchRange(this.url, start, end, {
-            etag: header.etag,
-          });
+          const res = await this.trackedFetchRange(start, end, header.etag);
           if (!res) {
             return null;
           }
@@ -291,10 +313,11 @@ export class PMTilesArchive {
         const leafKey = `${leafStart.toString()}-${entry.length}`;
 
         let leafEntries = this.leafCache.get(leafKey);
-        if (!leafEntries) {
-          const leafRes = await this.fetcher.fetchRange(this.url, leafStart, leafEnd, {
-            etag: header.etag,
-          });
+        if (leafEntries) {
+          this.stats.leafCacheHits++;
+        } else {
+          this.stats.leafCacheMisses++;
+          const leafRes = await this.trackedFetchRange(leafStart, leafEnd, header.etag);
           if (!leafRes) {
             return null;
           }
@@ -329,8 +352,7 @@ export class PMTilesArchive {
   }
 
   private async loadHeaderAndRoot(): Promise<void> {
-    const initialRes = await this.fetcher.fetchRange(
-      this.url,
+    const initialRes = await this.trackedFetchRange(
       0n,
       INITIAL_RANGE_BYTES - 1n,
     );
@@ -357,11 +379,10 @@ export class PMTilesArchive {
         Number(header.rootDirBytes),
       );
     } else {
-      const rootRes = await this.fetcher.fetchRange(
-        this.url,
+      const rootRes = await this.trackedFetchRange(
         header.rootDirOffset,
         rootEnd,
-        { etag: header.etag },
+        header.etag,
       );
       if (!rootRes) {
         throw new Error(`Missing root directory range for ${this.url}`);
