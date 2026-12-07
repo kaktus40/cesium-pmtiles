@@ -116,6 +116,6 @@ const server = createServer((req, res) => {
 });
 
 server.listen(port, '127.0.0.1', () => {
-  console.log(`Démo cesium-pmtiles disponible sur http://localhost:${port}/ (ou http://127.0.0.1:${port}/)`);
-  console.log(`Répertoire des archives (/data/) : ${dataDir}`);
+  console.log(`cesium-pmtiles demo available at http://localhost:${port}/ (or http://127.0.0.1:${port}/)`);
+  console.log(`Archives directory (/data/): ${dataDir}`);
 });

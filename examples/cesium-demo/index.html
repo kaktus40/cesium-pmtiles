@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>cesium-pmtiles — Démo Paris (Terrain + Imagerie + 3D Tiles 1.1)</title>
+    <title>cesium-pmtiles — Paris Demo (Terrain + Imagery + 3D Tiles 1.1)</title>
     <script src="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Cesium.js"></script>
     <link
       href="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Widgets/widgets.css"
@@ -36,7 +36,7 @@
     </style>
   </head>
   <body>
-    <div id="status">Initialisation de la démo Paris (PMTiles HTTP Range)…</div>
+    <div id="status">Initializing Paris demo (PMTiles HTTP Range)…</div>
     <div id="cesiumContainer"></div>
 
     <script type="module">
@@ -52,7 +52,7 @@
       const baseUrl = new URL('./', window.location.href);
       const swPrefix = `${baseUrl.pathname}__pmtiles__/`;
 
-      // Défauts : jeu Paris (examples/pmtiles_demo), surchargeables via query string
+      // Defaults: Paris dataset (examples/pmtiles_demo), overridable via query string
       const terrainUrl = new URL(
         params.get('terrain') ?? './data/terrain_25m_z13.pmtiles',
         baseUrl,
@@ -68,7 +68,7 @@
 
       async function registerPMTilesServiceWorker() {
         if (!('serviceWorker' in navigator)) {
-          throw new Error('Service Worker non supporté dans ce navigateur');
+          throw new Error('Service Worker is not supported in this browser');
         }
 
         const reg = await navigator.serviceWorker.register('./pmtiles-sw.js', {
@@ -90,7 +90,7 @@
 
         const sw = navigator.serviceWorker.controller || reg.active;
         if (!sw) {
-          throw new Error('Aucun Service Worker actif');
+          throw new Error('No active Service Worker');
         }
 
         await Promise.race([
@@ -200,10 +200,10 @@
         try {
           await registerPMTilesServiceWorker();
           useServiceWorker = true;
-          statusEl.textContent = 'Mode A (Service Worker) actif — Chargement CesiumJS…';
+          statusEl.textContent = 'Mode A (Service Worker) active — Loading CesiumJS…';
         } catch (swErr) {
-          console.warn('Service Worker indisponible, bascule en Mode B (Providers directs):', swErr);
-          statusEl.textContent = 'Mode B (Providers directs) actif — Chargement CesiumJS…';
+          console.warn('Service Worker unavailable, falling back to Mode B (Direct Providers):', swErr);
+          statusEl.textContent = 'Mode B (Direct Providers) active — Loading CesiumJS…';
         }
 
         let terrainProvider;
@@ -277,21 +277,21 @@
           const tileset = await Cesium.Cesium3DTileset.fromUrl(tilesetUrl);
           viewer.scene.primitives.add(tileset);
           await frame3DView(viewer, tileset, layerJson);
-          statusEl.textContent = `Paris 3D chargé : Terrain + Imagerie + 3D Tiles 1.1 (${
-            useServiceWorker ? 'Mode A: Service Worker' : 'Mode B: Providers directs'
+          statusEl.textContent = `Paris 3D loaded: Terrain + Imagery + 3D Tiles 1.1 (${
+            useServiceWorker ? 'Mode A: Service Worker' : 'Mode B: Direct Providers'
           })`;
         } catch (err) {
-          console.warn('3D Tiles non chargé (vérifiez ?buildings=...):', err);
+          console.warn('3D Tiles failed to load (check ?buildings=...):', err);
           await frame3DView(viewer, null, layerJson);
-          statusEl.textContent = `Terrain + Imagerie chargés (${
-            useServiceWorker ? 'Mode A: Service Worker' : 'Mode B: Providers directs'
+          statusEl.textContent = `Terrain + Imagery loaded (${
+            useServiceWorker ? 'Mode A: Service Worker' : 'Mode B: Direct Providers'
           })`;
         }
       }
 
       main().catch((err) => {
         console.error(err);
-        statusEl.textContent = `Erreur : ${err.message}`;
+        statusEl.textContent = `Error: ${err.message}`;
       });
     </script>
   </body>
