@@ -1,6 +1,34 @@
 # cesium-pmtiles
 
+[![CI — Build & Tests](https://github.com/kaktus40/cesium-pmtiles/actions/workflows/ci.yml/badge.svg)](https://github.com/kaktus40/cesium-pmtiles/actions/workflows/ci.yml)
+[![Deploy Paris Demo to GitHub Pages](https://github.com/kaktus40/cesium-pmtiles/actions/workflows/pages.yml/badge.svg)](https://github.com/kaktus40/cesium-pmtiles/actions/workflows/pages.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![TypeScript](https://img.shields.io/badge/TypeScript-ES2022-3178C6?logo=typescript&logoColor=white)
+
 Client TypeScript **zéro-backend** pour accéder directement depuis le navigateur à des archives **PMTiles v3** mono-fichier (`.pmtiles`) ou shardées (`<stem>.shards.json` + `*_pN.pmtiles`, jusqu'à 45–50 Go par shard) via des requêtes **HTTP `Range` (`206 Partial Content`)**, avec intégration **CesiumJS**.
+
+---
+
+## Démo Live — Paris 3D (100 % statique, zéro serveur)
+
+> **[Ouvrir la démo interactive Paris 3D sur GitHub Pages →](https://kaktus40.github.io/cesium-pmtiles/)**
+
+Chargée directement depuis des fichiers statiques via HTTP `Range` (`206`) :
+- **Terrain 3D** (`terrain_25m_z13.pmtiles`, `quantized-mesh-1.0`)
+- **Imagerie aérienne** (`imagery_25m_z13.shards.json`, 2 shards WebP)
+- **Bâtiments 3D Tiles 1.1** (`buildings_3dtiles.shards.json`, 4 shards `.glb` + sous-tilesets)
+
+---
+
+## Comment ça fonctionne ?
+
+```mermaid
+flowchart LR
+  C["CesiumJS<br/>(Terrain / Imagerie / 3D Tiles)"] --> SW["Service Worker (Mode A)<br/>ou Providers directs (Mode B)"]
+  SW -->|"1) Index Hilbert + x % N<br/>2) Range: bytes=start-end"| S["Serveur Statique<br/>(GitHub Pages, S3/R2, Apache, Nginx)"]
+  S -->|"HTTP 206 Partial Content<br/>(quelques Ko par tuile)"| SW
+  SW -->|"Décompression Gzip native<br/>(DecompressionStream)"| C
+```
 
 Compatible avec les archives produites par `cesium-export --to-pmtiles` :
 - **Terrain 3D** (`quantized-mesh-1.0` : `layer.json` + `{z}/{x}/{y}.terrain`)
