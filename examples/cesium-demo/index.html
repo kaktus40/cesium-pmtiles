@@ -66,6 +66,32 @@
         baseUrl,
       ).toString();
 
+      async function configureServiceWorker(sw) {
+        await Promise.race([
+          new Promise((resolve) => {
+            const channel = new MessageChannel();
+            channel.port1.onmessage = () => resolve();
+            sw.postMessage(
+              {
+                type: 'PMTILES_CONFIGURE',
+                prefix: swPrefix,
+                datasets: {
+                  terrain: { url: terrainUrl, tileFormat: 'terrain', yScheme: 'tms' },
+                  buildings: { url: buildingsUrl, tileFormat: 'glb', yScheme: 'xyz' },
+                  ...(imageryUrl
+                    ? { ortho: { url: imageryUrl, tileFormat: imageryExt, yScheme: imageryScheme } }
+                    : {}),
+                },
+              },
+              [channel.port2],
+            );
+          }),
+          new Promise((_, reject) =>
+            setTimeout(() => reject(new Error('Service Worker ACK timeout')), 1500),
+          ),
+        ]);
+      }
+
       async function registerPMTilesServiceWorker() {
         if (!('serviceWorker' in navigator)) {
           throw new Error('Service Worker is not supported in this browser');
@@ -93,29 +119,13 @@
           throw new Error('No active Service Worker');
         }
 
-        await Promise.race([
-          new Promise((resolve) => {
-            const channel = new MessageChannel();
-            channel.port1.onmessage = () => resolve();
-            sw.postMessage(
-              {
-                type: 'PMTILES_CONFIGURE',
-                prefix: swPrefix,
-                datasets: {
-                  terrain: { url: terrainUrl, tileFormat: 'terrain', yScheme: 'tms' },
-                  buildings: { url: buildingsUrl, tileFormat: 'glb', yScheme: 'xyz' },
-                  ...(imageryUrl
-                    ? { ortho: { url: imageryUrl, tileFormat: imageryExt, yScheme: imageryScheme } }
-                    : {}),
-                },
-              },
-              [channel.port2],
-            );
-          }),
-          new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('Service Worker ACK timeout')), 1500),
-          ),
-        ]);
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          if (navigator.serviceWorker.controller) {
+            void configureServiceWorker(navigator.serviceWorker.controller).catch(() => {});
+          }
+        });
+
+        await configureServiceWorker(sw);
       }
 
       function tileToLonLat(z, x, yTms) {
