@@ -15,8 +15,8 @@ Zero-backend TypeScript client for accessing single-file (`.pmtiles`) or sharded
 > **[Open the interactive Paris 3D demo on GitHub Pages →](https://kaktus40.github.io/cesium-pmtiles/)**
 
 Streamed directly from static files over HTTP `Range` (`206`):
-- **3D Terrain** (`terrain_25m_z13.pmtiles`, `quantized-mesh-1.0`)
-- **Aerial Imagery** (`imagery_25m_z13.shards.json`, 2 WebP shards)
+- **3D Terrain** (`terrain_1m_z18.pmtiles`, `quantized-mesh-1.0`)
+- **Aerial Imagery** (`imagery_15cm_z18.shards.json`, 5 WebP shards)
 - **3D Tiles 1.1 Buildings** (`buildings_3dtiles.shards.json`, 4 `.glb` shards + subtilesets)
 
 ---
@@ -94,8 +94,8 @@ sw.postMessage({
   type: 'PMTILES_CONFIGURE',
   prefix: '/__pmtiles__/',
   datasets: {
-    terrain: { url: './data/terrain_25m_z13.pmtiles', tileFormat: 'terrain', yScheme: 'tms' },
-    ortho: { url: './data/imagery_25m_z13.shards.json', tileFormat: 'webp', yScheme: 'tms' },
+    terrain: { url: './data/terrain_1m_z18.pmtiles', tileFormat: 'terrain', yScheme: 'tms' },
+    ortho: { url: './data/imagery_15cm_z18.shards.json', tileFormat: 'webp', yScheme: 'tms' },
     buildings: { url: './data/buildings_3dtiles.shards.json', tileFormat: 'glb', yScheme: 'xyz' },
   },
 });
@@ -105,7 +105,7 @@ const viewer = new Cesium.Viewer('cesiumContainer', {
 });
 
 viewer.imageryLayers.addImageryProvider(
-  new Cesium.UrlTemplateImageryProvider({ url: '/__pmtiles__/ortho/{z}/{x}/{y}.webp', maximumLevel: 13 }),
+  new Cesium.UrlTemplateImageryProvider({ url: '/__pmtiles__/ortho/{z}/{x}/{y}.webp', maximumLevel: 18 }),
 );
 
 const tileset = await Cesium.Cesium3DTileset.fromUrl('/__pmtiles__/buildings/tileset.json');
@@ -124,12 +124,12 @@ import {
 } from 'cesium-pmtiles';
 
 const terrainSource = new ShardedPMTilesSource({
-  url: './data/terrain_25m_z13.pmtiles',
+  url: './data/terrain_1m_z18.pmtiles',
   tileFormat: 'terrain',
   yScheme: 'tms',
 });
 const orthoSource = new ShardedPMTilesSource({
-  url: './data/imagery_25m_z13.shards.json',
+  url: './data/imagery_15cm_z18.shards.json',
   tileFormat: 'webp',
   yScheme: 'tms',
 });
@@ -145,7 +145,7 @@ const viewer = new Cesium.Viewer('cesiumContainer', {
   terrainProvider: new PMTilesTerrainProvider({ source: terrainSource, cesium: Cesium }),
 });
 viewer.imageryLayers.addImageryProvider(
-  new PMTilesImageryProvider({ source: orthoSource, cesium: Cesium, maximumLevel: 13 }),
+  new PMTilesImageryProvider({ source: orthoSource, cesium: Cesium, maximumLevel: 18 }),
 );
 const tileset = await Cesium.Cesium3DTileset.fromUrl('pmtiles://buildings/tileset.json');
 viewer.scene.primitives.add(tileset);

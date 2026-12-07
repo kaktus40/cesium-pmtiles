@@ -54,10 +54,10 @@
 
       // Defaults: Paris dataset (examples/pmtiles_demo), overridable via query string
       const terrainUrl = new URL(
-        params.get('terrain') ?? './data/terrain_25m_z13.pmtiles',
+        params.get('terrain') ?? './data/terrain_1m_z18.pmtiles',
         baseUrl,
       ).toString();
-      const imageryParam = params.get('imagery') ?? './data/imagery_25m_z13.shards.json';
+      const imageryParam = params.get('imagery') ?? './data/imagery_15cm_z18.shards.json';
       const imageryUrl = imageryParam ? new URL(imageryParam, baseUrl).toString() : null;
       const imageryExt = params.get('imageryExt') ?? 'webp';
       const imageryScheme = params.get('imageryScheme') ?? 'tms';
@@ -251,10 +251,34 @@
 
         if (imageryUrl) {
           if (useServiceWorker) {
+            let orthoRectangle;
+            let orthoMaxZoom = 18;
+            try {
+              const orthoMetaResp = await fetch(`${swPrefix}ortho/layer.json`);
+              if (orthoMetaResp.ok) {
+                const orthoMeta = await orthoMetaResp.json();
+                const parsedMaxZoom = Number(orthoMeta?.maxzoom);
+                if (Number.isFinite(parsedMaxZoom) && parsedMaxZoom >= 0) {
+                  orthoMaxZoom = parsedMaxZoom;
+                }
+                const rawBounds = orthoMeta?.bounds;
+                const b =
+                  typeof rawBounds === 'string'
+                    ? rawBounds.split(',').map(Number)
+                    : Array.isArray(rawBounds)
+                      ? rawBounds.map(Number)
+                      : null;
+                if (b && b.length === 4 && b.every(Number.isFinite)) {
+                  orthoRectangle = Cesium.Rectangle.fromDegrees(b[0], b[1], b[2], b[3]);
+                }
+              }
+            } catch {}
+
             viewer.imageryLayers.addImageryProvider(
               new Cesium.UrlTemplateImageryProvider({
                 url: `${swPrefix}ortho/{z}/{x}/{y}.${imageryExt}`,
-                maximumLevel: 13,
+                maximumLevel: orthoMaxZoom,
+                ...(orthoRectangle ? { rectangle: orthoRectangle } : {}),
               }),
             );
           } else {
@@ -267,7 +291,7 @@
               new PMTilesImageryProvider({
                 source: orthoSource,
                 cesium: Cesium,
-                maximumLevel: 13,
+                maximumLevel: 18,
               }),
             );
           }

@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "dataset": "imagery_15cm_z18",
+  "format": "pmtiles_v3",
+  "strategy": "tile_column_modulo",
+  "shard_count": 5,
+  "metadata_shard": 0,
+  "shards": [
+    {
+      "index": 0,
+      "id": "imagery_15cm_z18_p0",
+      "file": "imagery_15cm_z18_p0.pmtiles",
+      "tiles": 4987
+    },
+    {
+      "index": 1,
+      "id": "imagery_15cm_z18_p1",
+      "file": "imagery_15cm_z18_p1.pmtiles",
+      "tiles": 4991
+    },
+    {
+      "index": 2,
+      "id": "imagery_15cm_z18_p2",
+      "file": "imagery_15cm_z18_p2.pmtiles",
+      "tiles": 4966
+    },
+    {
+      "index": 3,
+      "id": "imagery_15cm_z18_p3",
+      "file": "imagery_15cm_z18_p3.pmtiles",
+      "tiles": 5007
+    },
+    {
+      "index": 4,
+      "id": "imagery_15cm_z18_p4",
+      "file": "imagery_15cm_z18_p4.pmtiles",
+      "tiles": 5023
+    }
+  ]
+}

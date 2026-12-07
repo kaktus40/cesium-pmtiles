@@ -35,7 +35,7 @@ node examples/cesium-demo/serve-demo.mjs --data-dir /path/to/your/archives
 ### Step 3: Open the 3D view
 Open `http://127.0.0.1:8080/` (or `http://localhost:8080/`) in your browser.
 
-By default, the demo loads the three Paris layers (`terrain_25m_z13.pmtiles`, `imagery_25m_z13.shards.json`, `buildings_3dtiles.shards.json`).  
+By default, the demo loads the three Paris layers (`terrain_1m_z18.pmtiles`, `imagery_15cm_z18.shards.json`, `buildings_3dtiles.shards.json`).  
 You can override any layer directly via URL query parameters:
 
 ```text
