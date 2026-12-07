@@ -1,5 +1,6 @@
 # cesium-pmtiles
 
+[![npm version](https://img.shields.io/npm/v/cesium-pmtiles.svg)](https://www.npmjs.com/package/cesium-pmtiles)
 [![CI — Build & Tests](https://github.com/kaktus40/cesium-pmtiles/actions/workflows/ci.yml/badge.svg)](https://github.com/kaktus40/cesium-pmtiles/actions/workflows/ci.yml)
 [![Deploy Paris Demo to GitHub Pages](https://github.com/kaktus40/cesium-pmtiles/actions/workflows/pages.yml/badge.svg)](https://github.com/kaktus40/cesium-pmtiles/actions/workflows/pages.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
