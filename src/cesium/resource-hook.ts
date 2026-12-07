@@ -1,0 +1,116 @@
+import { decompressGzip, isGzipBytes, ShardedPMTilesSource, YScheme } from '../core';
+
+export interface PMTilesRegistryEntry {
+  source: ShardedPMTilesSource;
+  requestYScheme?: YScheme;
+}
+
+export type PMTilesRegistry = Map<string, PMTilesRegistryEntry | ShardedPMTilesSource>;
+
+const TILE_REGEX = /^(\d+)\/(\d+)\/(\d+)\.(terrain|webp|png|jpe?g|glb|pbf|mvt)$/i;
+
+function parsePMTilesUrl(url: string): { alias: string; path: string } | null {
+  if (!url.startsWith('pmtiles://')) return null;
+  const cleanUrl = url.split(/[?#]/)[0]!;
+  const rest = cleanUrl.slice('pmtiles://'.length);
+  const slashIdx = rest.indexOf('/');
+  if (slashIdx <= 0) {
+    return { alias: decodeURIComponent(rest), path: 'tileset.json' };
+  }
+  return {
+    alias: decodeURIComponent(rest.slice(0, slashIdx)),
+    path: rest.slice(slashIdx + 1) || 'tileset.json',
+  };
+}
+
+/**
+ * Install a `pmtiles://<datasetAlias>/...` interceptor on `Cesium.Resource.prototype._makeRequest`
+ * (or `Cesium.Resource.fetch`) so `Cesium3DTileset` and `CesiumTerrainProvider` can load
+ * `tileset.json`, `sub/*.json`, and `{z}/{x}/{y}.glb|.terrain` directly without a Service Worker.
+ *
+ * Returns an uninstall function.
+ */
+export function installPMTilesResourceHook(
+  cesiumResource: any,
+  registry: PMTilesRegistry,
+): () => void {
+  const proto = cesiumResource.prototype;
+  const originalFetch = proto.fetch;
+
+  proto.fetch = function patchedFetch(this: { url: string }, options?: unknown) {
+    const parsed = parsePMTilesUrl(this.url);
+    if (!parsed) {
+      return originalFetch.call(this, options);
+    }
+
+    const regEntry = registry.get(parsed.alias);
+    if (!regEntry) {
+      return Promise.reject(new Error(`Unknown pmtiles:// dataset alias: ${parsed.alias}`));
+    }
+
+    const source = regEntry instanceof ShardedPMTilesSource ? regEntry : regEntry.source;
+    const requestYScheme =
+      regEntry instanceof ShardedPMTilesSource ? undefined : regEntry.requestYScheme;
+
+    return resolveResource(source, parsed.path, requestYScheme, options);
+  };
+
+  return () => {
+    proto.fetch = originalFetch;
+  };
+}
+
+async function resolveResource(
+  source: ShardedPMTilesSource,
+  resourcePath: string,
+  requestYScheme?: YScheme,
+  options?: unknown,
+): Promise<unknown> {
+  const responseType = (options as { responseType?: string } | undefined)?.responseType;
+
+  const tileMatch = TILE_REGEX.exec(resourcePath);
+  if (tileMatch) {
+    const z = Number(tileMatch[1]);
+    const x = Number(tileMatch[2]);
+    const y = Number(tileMatch[3]);
+    const ext = tileMatch[4]!.toLowerCase();
+    const scheme: YScheme = requestYScheme ?? (ext === 'terrain' ? 'tms' : 'xyz');
+
+    const tile = await source.getTile(z, x, y, scheme);
+    if (!tile) {
+      throw new Error(`PMTiles tile not found: ${resourcePath}`);
+    }
+
+    let bytes: Uint8Array = new Uint8Array(tile.data);
+    if ((ext === 'terrain' || ext === 'glb') && (tile.isGzipped || isGzipBytes(bytes))) {
+      bytes = await decompressGzip(bytes, source.config.decompressGzip);
+    }
+
+    return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  }
+
+  if (resourcePath.startsWith('sub/') && resourcePath.endsWith('.json')) {
+    const sub = await source.getSubtileset(resourcePath);
+    if (!sub) {
+      throw new Error(`PMTiles subtileset not found: ${resourcePath}`);
+    }
+    if (responseType === 'arraybuffer') {
+      return sub.data.buffer.slice(sub.data.byteOffset, sub.data.byteOffset + sub.data.byteLength);
+    }
+    const text = new TextDecoder().decode(sub.data);
+    return responseType === 'json' ? JSON.parse(text) : text;
+  }
+
+  const meta = await source.getMetadataResource(resourcePath);
+  if (meta === undefined || meta === null) {
+    throw new Error(`PMTiles metadata resource not found: ${resourcePath}`);
+  }
+  if (responseType === 'arraybuffer') {
+    const text = typeof meta === 'string' ? meta : JSON.stringify(meta);
+    return new TextEncoder().encode(text).buffer;
+  }
+  if (responseType === 'json') {
+    return typeof meta === 'string' ? JSON.parse(meta) : meta;
+  }
+  return typeof meta === 'string' ? meta : JSON.stringify(meta);
+}

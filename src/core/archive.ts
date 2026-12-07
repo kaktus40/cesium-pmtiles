@@ -1,0 +1,391 @@
+import { decompressBlock, isGzipBytes } from './gzip';
+import { PreconditionFailedError, RangeFetcher } from './range-fetcher';
+import {
+  Compression,
+  DecompressFn,
+  DirEntry,
+  PMTilesHeader,
+  TileResponse,
+  TileType,
+} from './types';
+import { VarintReader } from './varint';
+
+const HEADER_SIZE = 127;
+const INITIAL_RANGE_BYTES = 16384n; // 16 KiB
+const DEFAULT_LEAF_CACHE_SIZE = 256;
+
+export function parseHeader(buffer: ArrayBuffer, etag?: string): PMTilesHeader {
+  if (buffer.byteLength < HEADER_SIZE) {
+    throw new Error(`PMTiles header too short: ${buffer.byteLength} bytes (expected >= 127)`);
+  }
+
+  const view = new DataView(buffer);
+  const magic = String.fromCharCode(
+    view.getUint8(0),
+    view.getUint8(1),
+    view.getUint8(2),
+    view.getUint8(3),
+    view.getUint8(4),
+    view.getUint8(5),
+    view.getUint8(6),
+  );
+  if (magic !== 'PMTiles') {
+    throw new Error(`Invalid PMTiles magic: "${magic}"`);
+  }
+
+  const specVersion = view.getUint8(7);
+  if (specVersion !== 3) {
+    throw new Error(`Unsupported PMTiles spec version: ${specVersion} (expected 3)`);
+  }
+
+  return {
+    specVersion,
+    rootDirOffset: view.getBigUint64(8, true),
+    rootDirBytes: view.getBigUint64(16, true),
+    jsonMetadataOffset: view.getBigUint64(24, true),
+    jsonMetadataBytes: view.getBigUint64(32, true),
+    leafDirsOffset: view.getBigUint64(40, true),
+    leafDirsBytes: view.getBigUint64(48, true),
+    tileDataOffset: view.getBigUint64(56, true),
+    tileDataBytes: view.getBigUint64(64, true),
+    numAddressedTiles: view.getBigUint64(72, true),
+    numTileEntries: view.getBigUint64(80, true),
+    numTileContents: view.getBigUint64(88, true),
+    clustered: view.getUint8(96) === 1,
+    internalCompression: view.getUint8(97) as Compression,
+    tileCompression: view.getUint8(98) as Compression,
+    tileType: view.getUint8(99) as TileType,
+    minZoom: view.getUint8(100),
+    maxZoom: view.getUint8(101),
+    minLon: view.getInt32(102, true) / 1e7,
+    minLat: view.getInt32(106, true) / 1e7,
+    maxLon: view.getInt32(110, true) / 1e7,
+    maxLat: view.getInt32(114, true) / 1e7,
+    centerZoom: view.getUint8(118),
+    centerLon: view.getInt32(119, true) / 1e7,
+    centerLat: view.getInt32(123, true) / 1e7,
+    etag,
+  };
+}
+
+export function deserializeDirectory(buf: Uint8Array): DirEntry[] {
+  const reader = new VarintReader(buf);
+  const numEntries = reader.readNumber();
+
+  const entries: DirEntry[] = new Array(numEntries);
+  let lastId = 0n;
+
+  for (let i = 0; i < numEntries; i++) {
+    lastId += reader.readBigInt();
+    entries[i] = { tileId: lastId, offset: 0n, length: 0, runLength: 0 };
+  }
+
+  for (let i = 0; i < numEntries; i++) {
+    entries[i]!.runLength = reader.readNumber();
+  }
+
+  for (let i = 0; i < numEntries; i++) {
+    entries[i]!.length = reader.readNumber();
+  }
+
+  for (let i = 0; i < numEntries; i++) {
+    const val = reader.readBigInt();
+    if (val === 0n && i > 0) {
+      const prev = entries[i - 1]!;
+      entries[i]!.offset = prev.offset + BigInt(prev.length);
+    } else {
+      entries[i]!.offset = val - 1n;
+    }
+  }
+
+  return entries;
+}
+
+export function findDirEntry(entries: DirEntry[], tileId: bigint): DirEntry | null {
+  let lo = 0;
+  let hi = entries.length - 1;
+
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const midId = entries[mid]!.tileId;
+    if (midId === tileId) {
+      return entries[mid]!;
+    }
+    if (midId < tileId) {
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  return hi >= 0 ? entries[hi]! : null;
+}
+
+class LruCache<K, V> {
+  private readonly map = new Map<K, V>();
+
+  constructor(private readonly maxSize: number) {}
+
+  get(key: K): V | undefined {
+    const val = this.map.get(key);
+    if (val !== undefined) {
+      this.map.delete(key);
+      this.map.set(key, val);
+    }
+    return val;
+  }
+
+  set(key: K, value: V): void {
+    if (this.maxSize <= 0) return;
+    if (this.map.has(key)) {
+      this.map.delete(key);
+    } else if (this.map.size >= this.maxSize) {
+      const oldestKey = this.map.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.map.delete(oldestKey);
+      }
+    }
+    this.map.set(key, value);
+  }
+
+  clear(): void {
+    this.map.clear();
+  }
+}
+
+export interface PMTilesArchiveOptions {
+  fetcher?: RangeFetcher;
+  leafCacheSize?: number;
+  decompressGzip?: DecompressFn;
+}
+
+/**
+ * Single PMTiles v3 archive reader using HTTP Range requests,
+ * 16 KiB initial header+root_dir coalescing, and bounded LRU leaf_dir caching.
+ */
+export class PMTilesArchive {
+  private readonly fetcher: RangeFetcher;
+  private readonly leafCache: LruCache<string, DirEntry[]>;
+  private readonly decompressFallback?: DecompressFn;
+
+  private header: PMTilesHeader | null = null;
+  private rootEntries: DirEntry[] | null = null;
+  private initialBuffer: ArrayBuffer | null = null;
+  private metadataCache: unknown | undefined;
+  private initPromise: Promise<void> | null = null;
+
+  constructor(
+    public readonly url: string,
+    options: PMTilesArchiveOptions = {},
+  ) {
+    this.fetcher = options.fetcher ?? new RangeFetcher();
+    this.leafCache = new LruCache(options.leafCacheSize ?? DEFAULT_LEAF_CACHE_SIZE);
+    this.decompressFallback = options.decompressGzip;
+  }
+
+  /**
+   * Invalidate all cached header, root directory, metadata, and leaf directories.
+   */
+  invalidate(): void {
+    this.header = null;
+    this.rootEntries = null;
+    this.initialBuffer = null;
+    this.metadataCache = undefined;
+    this.initPromise = null;
+    this.leafCache.clear();
+  }
+
+  async getHeader(): Promise<PMTilesHeader> {
+    await this.ensureInitialized();
+    return this.header!;
+  }
+
+  async getMetadata<T = Record<string, unknown>>(): Promise<T> {
+    if (this.metadataCache !== undefined) {
+      return this.metadataCache as T;
+    }
+
+    return this.withPreconditionRetry(async () => {
+      await this.ensureInitialized();
+      const header = this.header!;
+
+      if (header.jsonMetadataBytes === 0n) {
+        this.metadataCache = {};
+        return this.metadataCache as T;
+      }
+
+      const metaStart = header.jsonMetadataOffset;
+      const metaEnd = metaStart + header.jsonMetadataBytes - 1n;
+
+      let rawBytes: Uint8Array;
+      if (
+        this.initialBuffer &&
+        metaEnd < BigInt(this.initialBuffer.byteLength)
+      ) {
+        rawBytes = new Uint8Array(
+          this.initialBuffer,
+          Number(metaStart),
+          Number(header.jsonMetadataBytes),
+        );
+      } else {
+        const res = await this.fetcher.fetchRange(this.url, metaStart, metaEnd, {
+          etag: header.etag,
+        });
+        if (!res) {
+          throw new Error(`Missing JSON metadata range for ${this.url}`);
+        }
+        rawBytes = new Uint8Array(res.data);
+      }
+
+      const decompressed = await decompressBlock(
+        rawBytes,
+        header.internalCompression,
+        this.decompressFallback,
+      );
+      const text = new TextDecoder().decode(decompressed);
+      this.metadataCache = JSON.parse(text);
+      return this.metadataCache as T;
+    });
+  }
+
+  async getTile(tileId: bigint): Promise<TileResponse | null> {
+    return this.withPreconditionRetry(async () => {
+      await this.ensureInitialized();
+      const header = this.header!;
+      let entries = this.rootEntries!;
+      let depth = 0;
+
+      while (depth < 4) {
+        const entry = findDirEntry(entries, tileId);
+        if (!entry) {
+          return null;
+        }
+
+        if (entry.runLength > 0) {
+          if (tileId >= entry.tileId + BigInt(entry.runLength)) {
+            return null;
+          }
+
+          const start = header.tileDataOffset + entry.offset;
+          const end = start + BigInt(entry.length) - 1n;
+          const res = await this.fetcher.fetchRange(this.url, start, end, {
+            etag: header.etag,
+          });
+          if (!res) {
+            return null;
+          }
+
+          return {
+            data: res.data,
+            tileType: header.tileType,
+            tileCompression: header.tileCompression,
+            isGzipped:
+              header.tileCompression === Compression.Gzip || isGzipBytes(res.data),
+            etag: res.etag ?? header.etag,
+          };
+        }
+
+        // Leaf directory lookup
+        const leafStart = header.leafDirsOffset + entry.offset;
+        const leafEnd = leafStart + BigInt(entry.length) - 1n;
+        const leafKey = `${leafStart.toString()}-${entry.length}`;
+
+        let leafEntries = this.leafCache.get(leafKey);
+        if (!leafEntries) {
+          const leafRes = await this.fetcher.fetchRange(this.url, leafStart, leafEnd, {
+            etag: header.etag,
+          });
+          if (!leafRes) {
+            return null;
+          }
+          const decompressed = await decompressBlock(
+            new Uint8Array(leafRes.data),
+            header.internalCompression,
+            this.decompressFallback,
+          );
+          leafEntries = deserializeDirectory(decompressed);
+          this.leafCache.set(leafKey, leafEntries);
+        }
+
+        entries = leafEntries;
+        depth++;
+      }
+
+      throw new Error(`PMTiles directory depth exceeded maximum (4) for tileId=${tileId}`);
+    });
+  }
+
+  private async ensureInitialized(): Promise<void> {
+    if (this.header && this.rootEntries) {
+      return;
+    }
+    if (!this.initPromise) {
+      this.initPromise = this.loadHeaderAndRoot().catch((err) => {
+        this.initPromise = null;
+        throw err;
+      });
+    }
+    await this.initPromise;
+  }
+
+  private async loadHeaderAndRoot(): Promise<void> {
+    const initialRes = await this.fetcher.fetchRange(
+      this.url,
+      0n,
+      INITIAL_RANGE_BYTES - 1n,
+    );
+    if (!initialRes) {
+      throw new Error(`PMTiles archive not found: ${this.url}`);
+    }
+
+    this.initialBuffer = initialRes.data;
+    const header = parseHeader(initialRes.data, initialRes.etag);
+    this.header = header;
+
+    const rootEnd = header.rootDirOffset + header.rootDirBytes - 1n;
+    let rootBytes: Uint8Array;
+
+    if (header.rootDirBytes === 0n) {
+      this.rootEntries = [];
+      return;
+    }
+
+    if (rootEnd < BigInt(initialRes.data.byteLength)) {
+      rootBytes = new Uint8Array(
+        initialRes.data,
+        Number(header.rootDirOffset),
+        Number(header.rootDirBytes),
+      );
+    } else {
+      const rootRes = await this.fetcher.fetchRange(
+        this.url,
+        header.rootDirOffset,
+        rootEnd,
+        { etag: header.etag },
+      );
+      if (!rootRes) {
+        throw new Error(`Missing root directory range for ${this.url}`);
+      }
+      rootBytes = new Uint8Array(rootRes.data);
+    }
+
+    const decompressed = await decompressBlock(
+      rootBytes,
+      header.internalCompression,
+      this.decompressFallback,
+    );
+    this.rootEntries = deserializeDirectory(decompressed);
+  }
+
+  private async withPreconditionRetry<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (err) {
+      if (err instanceof PreconditionFailedError) {
+        this.invalidate();
+        return await fn();
+      }
+      throw err;
+    }
+  }
+}

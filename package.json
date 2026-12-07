@@ -1,0 +1,66 @@
+{
+  "name": "cesium-pmtiles",
+  "version": "0.1.0",
+  "description": "Zero-backend browser HTTP Range client for single and sharded PMTiles v3 archives with CesiumJS integration",
+  "author": "Farouk Abdou",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "cesium",
+    "cesiumjs",
+    "pmtiles",
+    "http-range",
+    "3d-tiles",
+    "quantized-mesh",
+    "terrain",
+    "gis"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./core": {
+      "types": "./dist/core/index.d.ts",
+      "import": "./dist/core/index.js"
+    },
+    "./cesium": {
+      "types": "./dist/cesium/index.d.ts",
+      "import": "./dist/cesium/index.js"
+    },
+    "./sw": {
+      "import": "./dist/pmtiles-sw.js"
+    }
+  },
+  "files": [
+    "dist",
+    "deploy"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build"
+  },
+  "peerDependencies": {
+    "cesium": ">=1.100.0"
+  },
+  "peerDependenciesMeta": {
+    "cesium": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsup": "^8.3.5",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

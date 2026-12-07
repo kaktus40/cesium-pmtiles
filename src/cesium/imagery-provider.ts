@@ -1,0 +1,73 @@
+import { ShardedPMTilesSource, YScheme } from '../core';
+
+export interface PMTilesImageryProviderOptions {
+  source: ShardedPMTilesSource;
+  /** Cesium namespace (e.g. `import * as Cesium from 'cesium'`). */
+  cesium: any;
+  /** Tiling scheme override (defaults to `new cesium.WebMercatorTilingScheme()`). */
+  tilingScheme?: any;
+  /** Y-axis convention of the tiling scheme requests (default: `'xyz'`). */
+  requestYScheme?: YScheme;
+  tileWidth?: number;
+  tileHeight?: number;
+  minimumLevel?: number;
+  maximumLevel?: number;
+  credit?: string;
+}
+
+/**
+ * Direct CesiumJS ImageryProvider backed by `ShardedPMTilesSource` (Mode B, no Service Worker).
+ */
+export class PMTilesImageryProvider {
+  readonly source: ShardedPMTilesSource;
+  readonly tilingScheme: any;
+  readonly tileWidth: number;
+  readonly tileHeight: number;
+  readonly minimumLevel: number;
+  readonly maximumLevel: number;
+  readonly rectangle: any;
+  readonly credit: any;
+  readonly hasAlphaChannel = true;
+  readonly errorEvent: any;
+  readonly ready = true;
+  readonly readyPromise: Promise<boolean>;
+
+  private readonly requestYScheme: YScheme;
+
+  constructor(options: PMTilesImageryProviderOptions) {
+    const Cesium = options.cesium;
+    this.source = options.source;
+    this.tilingScheme = options.tilingScheme ?? new Cesium.WebMercatorTilingScheme();
+    this.tileWidth = options.tileWidth ?? 256;
+    this.tileHeight = options.tileHeight ?? 256;
+    this.minimumLevel = options.minimumLevel ?? 0;
+    this.maximumLevel = options.maximumLevel ?? 20;
+    this.rectangle = this.tilingScheme.rectangle;
+    this.credit = options.credit ? new Cesium.Credit(options.credit) : undefined;
+    this.errorEvent = new Cesium.Event();
+    this.requestYScheme = options.requestYScheme ?? 'xyz';
+
+    this.readyPromise = this.source.init().then(() => true);
+  }
+
+  getTileCredits(): any[] {
+    return [];
+  }
+
+  async requestImage(x: number, y: number, level: number): Promise<ImageBitmap | undefined> {
+    const tile = await this.source.getTile(level, x, y, this.requestYScheme);
+    if (!tile) {
+      return undefined;
+    }
+
+    const mime =
+      tile.tileType === 4
+        ? 'image/webp'
+        : tile.tileType === 3
+          ? 'image/jpeg'
+          : 'image/png';
+
+    const blob = new Blob([tile.data], { type: mime });
+    return createImageBitmap(blob);
+  }
+}

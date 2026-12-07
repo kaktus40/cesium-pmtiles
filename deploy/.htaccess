@@ -1,0 +1,32 @@
+# Apache / o2switch static hosting configuration for PMTiles v3 & Shards
+
+<IfModule mod_headers.c>
+    # Allow cross-origin HTTP Range requests from CesiumJS web apps
+    Header always set Access-Control-Allow-Origin "*"
+    Header always set Access-Control-Allow-Methods "GET, HEAD, OPTIONS"
+    Header always set Access-Control-Allow-Headers "Range, If-None-Match, If-Modified-Since, If-Match"
+    Header always set Access-Control-Expose-Headers "Content-Range, Content-Length, Accept-Ranges, ETag, Last-Modified"
+
+    # Advertise byte-range support
+    Header always set Accept-Ranges "bytes"
+</IfModule>
+
+# Handle CORS preflight OPTIONS requests cleanly
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteCond %{REQUEST_METHOD} OPTIONS
+    RewriteRule ^(.*)$ $1 [R=204,L]
+</IfModule>
+
+# Ensure binary & manifest MIME types and disable transparent compression on .pmtiles
+<IfModule mod_mime.c>
+    AddType application/octet-stream .pmtiles .sqlite
+    AddType application/json .json
+</IfModule>
+
+<FilesMatch "\.(pmtiles|sqlite)$">
+    SetEnv no-gzip 1
+    <IfModule mod_headers.c>
+        Header set Cache-Control "public, max-age=86400"
+    </IfModule>
+</FilesMatch>

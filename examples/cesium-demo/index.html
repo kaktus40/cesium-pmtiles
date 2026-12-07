@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>cesium-pmtiles — Démo Paris (Terrain + Imagerie + 3D Tiles 1.1)</title>
+    <script src="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Cesium.js"></script>
+    <link
+      href="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Widgets/widgets.css"
+      rel="stylesheet"
+    />
+    <style>
+      html,
+      body,
+      #cesiumContainer {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        background: #0f172a;
+        font-family: system-ui, sans-serif;
+      }
+      #status {
+        position: absolute;
+        top: 12px;
+        left: 12px;
+        z-index: 10;
+        background: rgba(15, 23, 42, 0.85);
+        color: #f8fafc;
+        padding: 8px 12px;
+        border-radius: 6px;
+        font-size: 13px;
+        max-width: 460px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="status">Initialisation de la démo Paris (PMTiles HTTP Range)…</div>
+    <div id="cesiumContainer"></div>
+
+    <script type="module">
+      import {
+        ShardedPMTilesSource,
+        PMTilesTerrainProvider,
+        PMTilesImageryProvider,
+        installPMTilesResourceHook,
+      } from './dist/index.js';
+
+      const statusEl = document.getElementById('status');
+      const params = new URLSearchParams(window.location.search);
+      const baseUrl = new URL('./', window.location.href);
+      const swPrefix = `${baseUrl.pathname}__pmtiles__/`;
+
+      // Défauts : jeu Paris (examples/pmtiles_demo), surchargeables via query string
+      const terrainUrl = new URL(
+        params.get('terrain') ?? './data/terrain_25m_z13.pmtiles',
+        baseUrl,
+      ).toString();
+      const imageryParam = params.get('imagery') ?? './data/imagery_25m_z13.shards.json';
+      const imageryUrl = imageryParam ? new URL(imageryParam, baseUrl).toString() : null;
+      const imageryExt = params.get('imageryExt') ?? 'webp';
+      const imageryScheme = params.get('imageryScheme') ?? 'tms';
+      const buildingsUrl = new URL(
+        params.get('buildings') ?? './data/buildings_3dtiles.shards.json',
+        baseUrl,
+      ).toString();
+
+      async function registerPMTilesServiceWorker() {
+        if (!('serviceWorker' in navigator)) {
+          throw new Error('Service Worker non supporté dans ce navigateur');
+        }
+
+        const reg = await navigator.serviceWorker.register('./pmtiles-sw.js', {
+          scope: './',
+          updateViaCache: 'none',
+        });
+        await navigator.serviceWorker.ready;
+
+        if (!navigator.serviceWorker.controller) {
+          await Promise.race([
+            new Promise((resolve) => {
+              navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true });
+            }),
+            new Promise((_, reject) =>
+              setTimeout(() => reject(new Error('Service Worker controller timeout')), 1500),
+            ),
+          ]);
+        }
+
+        const sw = navigator.serviceWorker.controller || reg.active;
+        if (!sw) {
+          throw new Error('Aucun Service Worker actif');
+        }
+
+        await Promise.race([
+          new Promise((resolve) => {
+            const channel = new MessageChannel();
+            channel.port1.onmessage = () => resolve();
+            sw.postMessage(
+              {
+                type: 'PMTILES_CONFIGURE',
+                prefix: swPrefix,
+                datasets: {
+                  terrain: { url: terrainUrl, tileFormat: 'terrain', yScheme: 'tms' },
+                  buildings: { url: buildingsUrl, tileFormat: 'glb', yScheme: 'xyz' },
+                  ...(imageryUrl
+                    ? { ortho: { url: imageryUrl, tileFormat: imageryExt, yScheme: imageryScheme } }
+                    : {}),
+                },
+              },
+              [channel.port2],
+            );
+          }),
+          new Promise((_, reject) =>
+            setTimeout(() => reject(new Error('Service Worker ACK timeout')), 1500),
+          ),
+        ]);
+      }
+
+      function tileToLonLat(z, x, yTms) {
+        const nx = 1 << (z + 1);
+        const ny = 1 << z;
+        const lon = -180 + ((x + 0.5) / nx) * 360;
+        const lat = -90 + ((yTms + 0.5) / ny) * 180;
+        return { lon, lat };
+      }
+
+      function pickTargetFromLayerJson(layerJson) {
+        const available = layerJson?.available;
+        if (Array.isArray(available)) {
+          for (let z = Math.min(12, available.length - 1); z >= 0; z--) {
+            const ranges = available[z];
+            if (!Array.isArray(ranges) || ranges.length === 0) continue;
+            let best = ranges[0];
+            let bestArea = -1;
+            for (const r of ranges) {
+              const area = (r.endX - r.startX + 1) * (r.endY - r.startY + 1);
+              if (area > bestArea) {
+                bestArea = area;
+                best = r;
+              }
+            }
+            const cx = Math.floor((best.startX + best.endX) / 2);
+            const cy = Math.floor((best.startY + best.endY) / 2);
+            return tileToLonLat(z, cx, cy);
+          }
+        }
+        const b = layerJson?.bounds;
+        if (Array.isArray(b) && b.length === 4) {
+          return { lon: (b[0] + b[2]) / 2, lat: (b[1] + b[3]) / 2 };
+        }
+        return null;
+      }
+
+      async function frame3DView(viewer, tileset, layerJson) {
+        const qLon = params.get('lon');
+        const qLat = params.get('lat');
+        const qAlt = Number(params.get('alt') ?? 3500);
+
+        if (qLon !== null && qLat !== null) {
+          viewer.camera.setView({
+            destination: Cesium.Cartesian3.fromDegrees(Number(qLon), Number(qLat), qAlt),
+            orientation: {
+              heading: Cesium.Math.toRadians(25),
+              pitch: Cesium.Math.toRadians(-28),
+              roll: 0,
+            },
+          });
+          return;
+        }
+
+        if (tileset && tileset.boundingSphere && tileset.boundingSphere.radius < 100_000) {
+          await viewer.zoomTo(
+            tileset,
+            new Cesium.HeadingPitchRange(
+              Cesium.Math.toRadians(25),
+              Cesium.Math.toRadians(-28),
+              Math.min(Math.max(tileset.boundingSphere.radius * 0.45, 1200), 6000),
+            ),
+          );
+          return;
+        }
+
+        const target = pickTargetFromLayerJson(layerJson);
+        if (target) {
+          viewer.camera.setView({
+            destination: Cesium.Cartesian3.fromDegrees(target.lon, target.lat, qAlt),
+            orientation: {
+              heading: Cesium.Math.toRadians(25),
+              pitch: Cesium.Math.toRadians(-28),
+              roll: 0,
+            },
+          });
+        }
+      }
+
+      async function main() {
+        let useServiceWorker = false;
+        try {
+          await registerPMTilesServiceWorker();
+          useServiceWorker = true;
+          statusEl.textContent = 'Mode A (Service Worker) actif — Chargement CesiumJS…';
+        } catch (swErr) {
+          console.warn('Service Worker indisponible, bascule en Mode B (Providers directs):', swErr);
+          statusEl.textContent = 'Mode B (Providers directs) actif — Chargement CesiumJS…';
+        }
+
+        let terrainProvider;
+        let tilesetUrl;
+        let layerJson = null;
+
+        if (useServiceWorker) {
+          terrainProvider = await Cesium.CesiumTerrainProvider.fromUrl(`${swPrefix}terrain/`);
+          tilesetUrl = `${swPrefix}buildings/tileset.json`;
+          try {
+            const resp = await fetch(`${swPrefix}terrain/layer.json`);
+            if (resp.ok) layerJson = await resp.json();
+          } catch {}
+        } else {
+          const terrainSource = new ShardedPMTilesSource({
+            url: terrainUrl,
+            tileFormat: 'terrain',
+            yScheme: 'tms',
+          });
+          const buildingsSource = new ShardedPMTilesSource({
+            url: buildingsUrl,
+            tileFormat: 'glb',
+            yScheme: 'xyz',
+          });
+          installPMTilesResourceHook(Cesium.Resource, new Map([['buildings', buildingsSource]]));
+          terrainProvider = new PMTilesTerrainProvider({ source: terrainSource, cesium: Cesium });
+          tilesetUrl = 'pmtiles://buildings/tileset.json';
+          try {
+            const raw = await terrainSource.getMetadataResource('layer.json');
+            layerJson = typeof raw === 'string' ? JSON.parse(raw) : raw;
+          } catch {}
+        }
+
+        const viewer = new Cesium.Viewer('cesiumContainer', {
+          terrainProvider,
+          baseLayer: new Cesium.ImageryLayer(
+            new Cesium.OpenStreetMapImageryProvider({
+              url: 'https://tile.openstreetmap.org/',
+              maximumLevel: 19,
+            }),
+          ),
+          baseLayerPicker: false,
+          geocoder: false,
+        });
+
+        if (imageryUrl) {
+          if (useServiceWorker) {
+            viewer.imageryLayers.addImageryProvider(
+              new Cesium.UrlTemplateImageryProvider({
+                url: `${swPrefix}ortho/{z}/{x}/{y}.${imageryExt}`,
+                maximumLevel: 13,
+              }),
+            );
+          } else {
+            const orthoSource = new ShardedPMTilesSource({
+              url: imageryUrl,
+              tileFormat: imageryExt,
+              yScheme: imageryScheme,
+            });
+            viewer.imageryLayers.addImageryProvider(
+              new PMTilesImageryProvider({
+                source: orthoSource,
+                cesium: Cesium,
+                maximumLevel: 13,
+              }),
+            );
+          }
+        }
+
+        try {
+          const tileset = await Cesium.Cesium3DTileset.fromUrl(tilesetUrl);
+          viewer.scene.primitives.add(tileset);
+          await frame3DView(viewer, tileset, layerJson);
+          statusEl.textContent = `Paris 3D chargé : Terrain + Imagerie + 3D Tiles 1.1 (${
+            useServiceWorker ? 'Mode A: Service Worker' : 'Mode B: Providers directs'
+          })`;
+        } catch (err) {
+          console.warn('3D Tiles non chargé (vérifiez ?buildings=...):', err);
+          await frame3DView(viewer, null, layerJson);
+          statusEl.textContent = `Terrain + Imagerie chargés (${
+            useServiceWorker ? 'Mode A: Service Worker' : 'Mode B: Providers directs'
+          })`;
+        }
+      }
+
+      main().catch((err) => {
+        console.error(err);
+        statusEl.textContent = `Erreur : ${err.message}`;
+      });
+    </script>
+  </body>
+</html>

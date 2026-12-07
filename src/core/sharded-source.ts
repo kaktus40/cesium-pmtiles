@@ -1,0 +1,206 @@
+import { PMTilesArchive } from './archive';
+import { flipY, zxyToTileId } from './hilbert';
+import { RangeFetcher } from './range-fetcher';
+import { SubtilesetResolution, SubtilesetResolver } from './subtileset-resolver';
+import {
+  DatasetConfig,
+  PMTilesHeader,
+  ShardsManifest,
+  TileResponse,
+  YScheme,
+} from './types';
+
+function resolveRelativeUrl(baseUrl: string, relativePath: string): string {
+  try {
+    return new URL(relativePath, baseUrl).toString();
+  } catch {
+    const slashIdx = baseUrl.lastIndexOf('/');
+    const dir = slashIdx >= 0 ? baseUrl.slice(0, slashIdx + 1) : '';
+    return `${dir}${relativePath}`;
+  }
+}
+
+function directoryUrl(fileUrl: string): string {
+  const clean = fileUrl.split('?')[0] ?? fileUrl;
+  const slashIdx = clean.lastIndexOf('/');
+  return slashIdx >= 0 ? clean.slice(0, slashIdx + 1) : './';
+}
+
+function inferDefaultYScheme(config: DatasetConfig): YScheme {
+  if (config.yScheme) return config.yScheme;
+  if (config.tileFormat === 'terrain') return 'tms';
+  return 'xyz';
+}
+
+export interface ShardedSourceOptions {
+  fetcher?: RangeFetcher;
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * Unified PMTiles v3 source supporting both single `.pmtiles` archives
+ * and multi-shard `<stem>.shards.json` manifests routed by `x % shard_count`.
+ */
+export class ShardedPMTilesSource {
+  private readonly fetcher: RangeFetcher;
+  private readonly fetchImpl: typeof fetch;
+  private readonly yScheme: YScheme;
+
+  private manifest: ShardsManifest | null = null;
+  private archives: PMTilesArchive[] = [];
+  private metadataShardIndex = 0;
+  private subtilesetResolver: SubtilesetResolver | null = null;
+  private initPromise: Promise<void> | null = null;
+
+  constructor(
+    public readonly config: DatasetConfig,
+    options: ShardedSourceOptions = {},
+  ) {
+    this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.fetcher = options.fetcher ?? new RangeFetcher(this.fetchImpl);
+    this.yScheme = inferDefaultYScheme(config);
+  }
+
+  getManifest(): ShardsManifest | null {
+    return this.manifest;
+  }
+
+  getArchiveYScheme(): YScheme {
+    return this.yScheme;
+  }
+
+  async init(): Promise<void> {
+    if (this.archives.length > 0) return;
+    if (!this.initPromise) {
+      this.initPromise = this.loadSource().catch((err) => {
+        this.initPromise = null;
+        throw err;
+      });
+    }
+    await this.initPromise;
+  }
+
+  async getHeader(shardIndex?: number): Promise<PMTilesHeader> {
+    await this.init();
+    const idx = shardIndex ?? this.metadataShardIndex;
+    const archive = this.archives[idx];
+    if (!archive) {
+      throw new RangeError(`Shard index ${idx} out of range (0..${this.archives.length - 1})`);
+    }
+    return archive.getHeader();
+  }
+
+  async getMetadata<T = Record<string, unknown>>(): Promise<T> {
+    await this.init();
+    const archive = this.archives[this.metadataShardIndex];
+    if (!archive) {
+      throw new Error(`Metadata shard ${this.metadataShardIndex} not available`);
+    }
+    return archive.getMetadata<T>();
+  }
+
+  /**
+   * Retrieve a named metadata resource (`layer.json`, `tileset.json`, `tilemapresource.xml`).
+   * If `json_metadata` stores resources keyed by filename, returns `metadata[resourceName]`;
+   * otherwise returns the root metadata object itself.
+   */
+  async getMetadataResource(resourceName: string): Promise<unknown> {
+    const metadata = await this.getMetadata<Record<string, unknown>>();
+    if (metadata && typeof metadata === 'object' && resourceName in metadata) {
+      return metadata[resourceName];
+    }
+    return metadata;
+  }
+
+  /**
+   * Resolve a 3D Tiles 1.1 subtileset (`sub/*.json`) using inline metadata,
+   * `meta_sqlite` (HTTP Range SQLite), or pre-extracted static files.
+   */
+  async getSubtileset(uri: string): Promise<SubtilesetResolution | null> {
+    await this.init();
+    const metadata = await this.getMetadata<Record<string, unknown>>();
+    const inlineSubtilesets =
+      metadata && typeof metadata.subtilesets === 'object' && metadata.subtilesets !== null
+        ? (metadata.subtilesets as Record<string, unknown>)
+        : undefined;
+
+    return this.subtilesetResolver!.resolve(uri, inlineSubtilesets);
+  }
+
+  /**
+   * Fetch a tile at `(z, x, y)` where `incomingYScheme` describes the caller's Y convention
+   * (defaults to `'xyz'`, standard for web imagery/Service Worker URLs).
+   */
+  async getTile(
+    z: number,
+    x: number,
+    y: number,
+    incomingYScheme: YScheme = 'xyz',
+  ): Promise<TileResponse | null> {
+    await this.init();
+    const count = this.archives.length;
+    const shardIdx = ((x % count) + count) % count;
+    const archive = this.archives[shardIdx]!;
+
+    const archiveY = this.yScheme === incomingYScheme ? y : flipY(z, y);
+    const tileId = zxyToTileId(z, x, archiveY);
+    return archive.getTile(tileId);
+  }
+
+  invalidate(): void {
+    for (const archive of this.archives) {
+      archive.invalidate();
+    }
+  }
+
+  private async loadSource(): Promise<void> {
+    const url = this.config.url;
+    const isManifest = url.split('?')[0]!.endsWith('.shards.json');
+    const archiveOpts = {
+      fetcher: this.fetcher,
+      leafCacheSize: this.config.leafCacheSize,
+      decompressGzip: this.config.decompressGzip,
+    };
+
+    if (!isManifest) {
+      this.archives = [new PMTilesArchive(url, archiveOpts)];
+      this.metadataShardIndex = 0;
+      this.subtilesetResolver = new SubtilesetResolver({
+        staticBaseUrl: this.config.subtilesetBaseUrl ?? directoryUrl(url),
+        sqliteAdapter: this.config.sqliteAdapter,
+        fetchImpl: this.fetchImpl,
+        decompressGzip: this.config.decompressGzip,
+      });
+      return;
+    }
+
+    const res = await this.fetchImpl(url);
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} loading shards manifest ${url}`);
+    }
+
+    const manifest = (await res.json()) as ShardsManifest;
+    if (!Array.isArray(manifest.shards) || manifest.shards.length === 0) {
+      throw new Error(`Invalid shards manifest at ${url}: missing shards array`);
+    }
+
+    this.manifest = manifest;
+    const sortedShards = [...manifest.shards].sort((a, b) => a.index - b.index);
+    this.archives = sortedShards.map(
+      (shard) => new PMTilesArchive(resolveRelativeUrl(url, shard.file), archiveOpts),
+    );
+    this.metadataShardIndex = manifest.metadata_shard ?? 0;
+
+    const sqliteUrl = manifest.meta_sqlite
+      ? resolveRelativeUrl(url, manifest.meta_sqlite)
+      : undefined;
+
+    this.subtilesetResolver = new SubtilesetResolver({
+      staticBaseUrl: this.config.subtilesetBaseUrl ?? directoryUrl(url),
+      sqliteUrl,
+      sqliteAdapter: this.config.sqliteAdapter,
+      fetchImpl: this.fetchImpl,
+      decompressGzip: this.config.decompressGzip,
+    });
+  }
+}

@@ -1,0 +1,359 @@
+import { gzipSync } from 'node:zlib';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  Compression,
+  createSqlJsHttpvfsAdapter,
+  flipY,
+  installPMTilesResourceHook,
+  parseHeader,
+  PMTilesArchive,
+  PMTilesSwRouter,
+  RangeFetcher,
+  RangeNotSupportedError,
+  ShardedPMTilesSource,
+  SubtilesetResolver,
+  TileType,
+  VarintReader,
+  zxyToTileId,
+} from '../src';
+import { buildPMTilesBuffer } from './helpers/pmtiles-builder';
+
+describe('VarintReader (LEB128 64-bit BigInt)', () => {
+  it('decodes values exceeding 32-bit and 53-bit boundaries', () => {
+    // Encode 2^40 + 12345 manually
+    const expected = (1n << 40n) + 12345n;
+    const bytes: number[] = [];
+    let v = expected;
+    while (v >= 0x80n) {
+      bytes.push(Number((v & 0x7fn) | 0x80n));
+      v >>= 7n;
+    }
+    bytes.push(Number(v));
+
+    const reader = new VarintReader(new Uint8Array(bytes));
+    expect(reader.readBigInt()).toBe(expected);
+  });
+});
+
+describe('Hilbert Curve (zxyToTileId)', () => {
+  it('computes z=0..22 tile IDs in BigInt without 32-bit overflow', () => {
+    expect(zxyToTileId(0, 0, 0)).toBe(0n);
+    expect(zxyToTileId(1, 0, 0)).toBe(1n);
+    expect(zxyToTileId(1, 0, 1)).toBe(2n);
+    expect(zxyToTileId(1, 1, 1)).toBe(3n);
+    expect(zxyToTileId(1, 1, 0)).toBe(4n);
+
+    // z = 22 exceeds 2^32 (4_294_967_296)
+    const z22 = zxyToTileId(22, 2_500_000, 1_800_000);
+    expect(z22).toBeGreaterThan(1n << 32n);
+  });
+
+  it('flips Y between TMS and XYZ', () => {
+    expect(flipY(2, 0)).toBe(3);
+    expect(flipY(2, 3)).toBe(0);
+  });
+});
+
+describe('Header & RangeFetcher', () => {
+  it('parses 127-byte PMTiles v3 header with 64-bit offsets', () => {
+    const buf = new ArrayBuffer(127);
+    const bytes = new Uint8Array(buf);
+    const view = new DataView(buf);
+    'PMTiles'.split('').forEach((c, i) => (bytes[i] = c.charCodeAt(0)));
+    bytes[7] = 3;
+    const bigOffset = 45_000_000_000n; // ~45 GB
+    view.setBigUint64(56, bigOffset, true);
+    bytes[97] = Compression.Gzip;
+    bytes[98] = Compression.Gzip;
+    bytes[99] = TileType.Custom;
+
+    const header = parseHeader(buf);
+    expect(header.specVersion).toBe(3);
+    expect(header.tileDataOffset).toBe(bigOffset);
+    expect(header.internalCompression).toBe(Compression.Gzip);
+    expect(header.tileType).toBe(TileType.Custom);
+  });
+
+  it('aborts immediately when server returns 200 OK on >10 MiB file', async () => {
+    let aborted = false;
+    const mockFetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      init?.signal?.addEventListener('abort', () => {
+        aborted = true;
+      });
+      return new Response(new Uint8Array(0), {
+        status: 200,
+        headers: { 'Content-Length': String(20 * 1024 * 1024) },
+      });
+    });
+
+    const fetcher = new RangeFetcher(mockFetch as unknown as typeof fetch);
+    await expect(fetcher.fetchRange('https://cdn.example/huge.pmtiles', 0n, 16383n)).rejects.toThrow(
+      RangeNotSupportedError,
+    );
+    expect(aborted).toBe(true);
+  });
+
+  it('coalesces concurrent in-flight Range requests for the same range', async () => {
+    const payload = new Uint8Array([1, 2, 3, 4]);
+    const mockFetch = vi.fn(async () => {
+      return new Response(payload, {
+        status: 206,
+        headers: { 'Content-Range': 'bytes 0-3/100', ETag: '"v1"' },
+      });
+    });
+
+    const fetcher = new RangeFetcher(mockFetch as unknown as typeof fetch);
+    const [a, b, c] = await Promise.all([
+      fetcher.fetchRange('https://cdn.example/a.pmtiles', 0n, 3n),
+      fetcher.fetchRange('https://cdn.example/a.pmtiles', 0n, 3n),
+      fetcher.fetchRange('https://cdn.example/a.pmtiles', 0n, 3n),
+    ]);
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(new Uint8Array(a!.data)).toEqual(payload);
+    expect(new Uint8Array(b!.data)).toEqual(payload);
+    expect(new Uint8Array(c!.data)).toEqual(payload);
+  });
+});
+
+describe('PMTilesArchive & ShardedPMTilesSource', () => {
+  it('reads header+root_dir in 1 Range and traverses leaf_dir', async () => {
+    const tileId = zxyToTileId(2, 1, 2);
+    const tileBytes = new Uint8Array([10, 20, 30, 40]);
+    const archiveBytes = buildPMTilesBuffer({
+      tiles: [{ tileId, data: tileBytes }],
+      metadata: { name: 'test-archive' },
+      useLeafDir: true,
+    });
+
+    const mockFetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const range = (init?.headers as Record<string, string>)?.Range ?? '';
+      const [, startStr, endStr] = /bytes=(\d+)-(\d+)/.exec(range)!;
+      const start = Number(startStr);
+      const end = Math.min(Number(endStr), archiveBytes.byteLength - 1);
+      return new Response(archiveBytes.slice(start, end + 1), {
+        status: 206,
+        headers: {
+          'Content-Range': `bytes ${start}-${end}/${archiveBytes.byteLength}`,
+          ETag: '"etag-1"',
+        },
+      });
+    });
+
+    const archive = new PMTilesArchive('https://cdn.example/test.pmtiles', {
+      fetcher: new RangeFetcher(mockFetch as unknown as typeof fetch),
+    });
+
+    const meta = await archive.getMetadata<{ name: string }>();
+    expect(meta.name).toBe('test-archive');
+
+    const tile = await archive.getTile(tileId);
+    expect(tile).not.toBeNull();
+    expect(new Uint8Array(tile!.data)).toEqual(tileBytes);
+
+    // Second read of same tile hits LRU leaf cache (only 1 tile Range request added)
+    const callsBefore = mockFetch.mock.calls.length;
+    await archive.getTile(tileId);
+    expect(mockFetch.mock.calls.length).toBe(callsBefore + 1);
+  });
+
+  it('routes shards by x % shard_count and respects yScheme', async () => {
+    const shard0 = buildPMTilesBuffer({
+      tiles: [{ tileId: zxyToTileId(1, 0, 1), data: new Uint8Array([0xaa]) }],
+      metadata: { 'layer.json': { format: 'quantized-mesh-1.0', scheme: 'tms' } },
+      tileType: TileType.Custom,
+    });
+    const shard1 = buildPMTilesBuffer({
+      tiles: [{ tileId: zxyToTileId(1, 1, 1), data: new Uint8Array([0xbb]) }],
+      tileType: TileType.Custom,
+    });
+
+    const manifest = {
+      version: 1,
+      dataset: 'terrain_test',
+      format: 'pmtiles_v3',
+      strategy: 'tile_column_modulo',
+      shard_count: 2,
+      metadata_shard: 0,
+      shards: [
+        { index: 0, id: 'p0', file: 'terrain_p0.pmtiles' },
+        { index: 1, id: 'p1', file: 'terrain_p1.pmtiles' },
+      ],
+    };
+
+    const files: Record<string, Uint8Array> = {
+      'https://cdn.example/data/terrain_p0.pmtiles': shard0,
+      'https://cdn.example/data/terrain_p1.pmtiles': shard1,
+    };
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === 'https://cdn.example/data/terrain.shards.json') {
+        return new Response(JSON.stringify(manifest), { status: 200 });
+      }
+      const buf = files[url];
+      if (!buf) return new Response(null, { status: 404 });
+      const range = (init?.headers as Record<string, string>)?.Range ?? '';
+      const [, s, e] = /bytes=(\d+)-(\d+)/.exec(range)!;
+      const start = Number(s);
+      const end = Math.min(Number(e), buf.byteLength - 1);
+      return new Response(buf.slice(start, end + 1), {
+        status: 206,
+        headers: { 'Content-Range': `bytes ${start}-${end}/${buf.byteLength}` },
+      });
+    });
+
+    const source = new ShardedPMTilesSource(
+      { url: 'https://cdn.example/data/terrain.shards.json', tileFormat: 'terrain', yScheme: 'tms' },
+      { fetchImpl: mockFetch as unknown as typeof fetch },
+    );
+
+    // Incoming XYZ y=0 flips to TMS y=1 at z=1
+    const t0 = await source.getTile(1, 0, 0, 'xyz');
+    const t1 = await source.getTile(1, 1, 0, 'xyz');
+    expect(new Uint8Array(t0!.data)).toEqual(new Uint8Array([0xaa]));
+    expect(new Uint8Array(t1!.data)).toEqual(new Uint8Array([0xbb]));
+  });
+});
+
+describe('3D Tiles Dual SubtilesetResolver (SQLite Range + Static sub/*.json)', () => {
+  it('resolves from inline, meta_sqlite (sql.js-httpvfs), and static sub/*.json', async () => {
+    const sqliteAdapter = createSqlJsHttpvfsAdapter({
+      createWorker: async () => ({
+        db: {
+          query: async (_sql, params) => {
+            if (params?.[0] === 'sub/from_sqlite.json') {
+              return [{ data: new Uint8Array(gzipSync(Buffer.from('{"root":{"geometricError":10}}'))) }];
+            }
+            return [];
+          },
+        },
+      }),
+    });
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === 'https://cdn.example/3dtiles/sub/from_static.json') {
+        return new Response('{"root":{"geometricError":5}}', { status: 200 });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const resolver = new SubtilesetResolver({
+      staticBaseUrl: 'https://cdn.example/3dtiles/',
+      sqliteUrl: 'https://cdn.example/3dtiles/meta.sqlite',
+      sqliteAdapter,
+      fetchImpl: mockFetch as unknown as typeof fetch,
+    });
+
+    const inlineRes = await resolver.resolve('sub/inline.json', {
+      'sub/inline.json': { root: { geometricError: 1 } },
+    });
+    expect(inlineRes?.source).toBe('inline');
+
+    const sqliteRes = await resolver.resolve('sub/from_sqlite.json');
+    expect(sqliteRes?.source).toBe('sqlite');
+    expect(new TextDecoder().decode(sqliteRes!.data)).toContain('"geometricError":10');
+
+    const staticRes = await resolver.resolve('sub/from_static.json');
+    expect(staticRes?.source).toBe('static');
+    expect(new TextDecoder().decode(staticRes!.data)).toContain('"geometricError":5');
+
+    const missing = await resolver.resolve('sub/missing.json');
+    expect(missing).toBeNull();
+  });
+});
+
+describe('PMTilesSwRouter', () => {
+  it('decompresses gzipped 0x1f 0x8b .terrain tiles in SW response and returns 404 on missing', async () => {
+    const gzTerrain = new Uint8Array(gzipSync(new Uint8Array([1, 2, 3, 4])));
+    const archiveBytes = buildPMTilesBuffer({
+      tiles: [{ tileId: zxyToTileId(0, 0, 0), data: gzTerrain }],
+      metadata: { 'layer.json': { format: 'quantized-mesh-1.0' } },
+      tileType: TileType.Custom,
+      tileCompression: Compression.Gzip,
+    });
+
+    const mockFetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const range = (init?.headers as Record<string, string>)?.Range ?? '';
+      const [, s, e] = /bytes=(\d+)-(\d+)/.exec(range)!;
+      const start = Number(s);
+      const end = Math.min(Number(e), archiveBytes.byteLength - 1);
+      return new Response(archiveBytes.slice(start, end + 1), {
+        status: 206,
+        headers: { 'Content-Range': `bytes ${start}-${end}/${archiveBytes.byteLength}` },
+      });
+    });
+
+    const router = new PMTilesSwRouter({
+      fetchImpl: mockFetch as unknown as typeof fetch,
+      datasets: {
+        rgealti: { url: 'https://cdn.example/rgealti.pmtiles', tileFormat: 'terrain' },
+      },
+    });
+
+    const metaResp = await router.handleRequest(new Request('http://localhost/__pmtiles__/rgealti/layer.json'));
+    expect(metaResp.status).toBe(200);
+    expect(await metaResp.json()).toEqual({ format: 'quantized-mesh-1.0' });
+
+    const tileResp = await router.handleRequest(new Request('http://localhost/__pmtiles__/rgealti/0/0/0.terrain'));
+    expect(tileResp.status).toBe(200);
+    expect(tileResp.headers.get('Content-Type')).toBe('application/vnd.quantized-mesh');
+    expect(tileResp.headers.get('Content-Encoding')).toBeNull();
+    expect(new Uint8Array(await tileResp.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]));
+
+    const missResp = await router.handleRequest(new Request('http://localhost/__pmtiles__/rgealti/2/0/0.terrain'));
+    expect(missResp.status).toBe(404);
+  });
+});
+
+describe('installPMTilesResourceHook (Mode B)', () => {
+  it('strips query strings like ?v=1.0.0 and returns ArrayBuffer when responseType is arraybuffer', async () => {
+    const archiveBytes = buildPMTilesBuffer({
+      tiles: [],
+      metadata: {
+        subtilesets: {
+          'sub/10_1037_789.json': JSON.stringify({ root: { geometricError: 12 } }),
+        },
+      },
+      tileType: TileType.Custom,
+    });
+
+    const mockFetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const range = (init?.headers as Record<string, string>)?.Range ?? '';
+      const [, s, e] = /bytes=(\d+)-(\d+)/.exec(range)!;
+      const start = Number(s);
+      const end = Math.min(Number(e), archiveBytes.byteLength - 1);
+      return new Response(archiveBytes.slice(start, end + 1), {
+        status: 206,
+        headers: { 'Content-Range': `bytes ${start}-${end}/${archiveBytes.byteLength}` },
+      });
+    });
+
+    const source = new ShardedPMTilesSource(
+      { url: 'https://cdn.example/buildings.pmtiles', tileFormat: 'glb' },
+      { fetchImpl: mockFetch as unknown as typeof fetch },
+    );
+
+    class FakeResource {
+      constructor(public url: string) {}
+      fetch() {
+        return Promise.resolve('fallback');
+      }
+    }
+
+    const uninstall = installPMTilesResourceHook(
+      FakeResource,
+      new Map([['buildings', source]]),
+    );
+
+    try {
+      const res = new FakeResource('pmtiles://buildings/sub/10_1037_789.json?v=1.0.0');
+      const ab = (await (res as any).fetch({ responseType: 'arraybuffer' })) as ArrayBuffer;
+      expect(ab).toBeInstanceOf(ArrayBuffer);
+      const parsed = JSON.parse(new TextDecoder().decode(ab));
+      expect(parsed).toEqual({ root: { geometricError: 12 } });
+    } finally {
+      uninstall();
+    }
+  });
+});

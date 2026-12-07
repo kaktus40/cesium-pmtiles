@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "dataset": "buildings_3dtiles",
+  "format": "pmtiles_v3",
+  "strategy": "tile_column_modulo",
+  "shard_count": 4,
+  "metadata_shard": 0,
+  "meta_sqlite": "buildings_3dtiles_meta.sqlite",
+  "shards": [
+    {
+      "index": 0,
+      "id": "buildings_3dtiles_p0",
+      "file": "buildings_3dtiles_p0.pmtiles",
+      "tiles": 158
+    },
+    {
+      "index": 1,
+      "id": "buildings_3dtiles_p1",
+      "file": "buildings_3dtiles_p1.pmtiles",
+      "tiles": 162
+    },
+    {
+      "index": 2,
+      "id": "buildings_3dtiles_p2",
+      "file": "buildings_3dtiles_p2.pmtiles",
+      "tiles": 162
+    },
+    {
+      "index": 3,
+      "id": "buildings_3dtiles_p3",
+      "file": "buildings_3dtiles_p3.pmtiles",
+      "tiles": 156
+    }
+  ]
+}
