@@ -17,7 +17,7 @@ Zero-backend TypeScript client for accessing single-file (`.pmtiles`) or sharded
 Streamed directly from static files over HTTP `Range` (`206`):
 - **3D Terrain** (`terrain_1m_z18.pmtiles`, `quantized-mesh-1.0`)
 - **Aerial Imagery** (`imagery_15cm_z18.shards.json`, 5 WebP shards)
-- **3D Tiles 1.1 Buildings** (`buildings_3dtiles.shards.json`, 4 `.glb` shards + subtilesets)
+- **3D Tiles 1.1 Buildings** (`buildings_3dtiles_fine_z17.shards.json`, 6 `.glb` shards + subtilesets)
 
 ---
 

@@ -12,6 +12,7 @@ export interface PMTilesImageryProviderOptions {
   tileHeight?: number;
   minimumLevel?: number;
   maximumLevel?: number;
+  rectangle?: any;
   credit?: string;
 }
 
@@ -33,6 +34,7 @@ export class PMTilesImageryProvider {
   readonly readyPromise: Promise<boolean>;
 
   private readonly requestYScheme: YScheme;
+  private emptyTilePromise?: Promise<ImageBitmap>;
 
   constructor(options: PMTilesImageryProviderOptions) {
     const Cesium = options.cesium;
@@ -42,7 +44,7 @@ export class PMTilesImageryProvider {
     this.tileHeight = options.tileHeight ?? 256;
     this.minimumLevel = options.minimumLevel ?? 0;
     this.maximumLevel = options.maximumLevel ?? 20;
-    this.rectangle = this.tilingScheme.rectangle;
+    this.rectangle = options.rectangle ?? this.tilingScheme.rectangle;
     this.credit = options.credit ? new Cesium.Credit(options.credit) : undefined;
     this.errorEvent = new Cesium.Event();
     this.requestYScheme = options.requestYScheme ?? 'xyz';
@@ -57,6 +59,10 @@ export class PMTilesImageryProvider {
   async requestImage(x: number, y: number, level: number): Promise<ImageBitmap | undefined> {
     const tile = await this.source.getTile(level, x, y, this.requestYScheme);
     if (!tile) {
+      if (typeof ImageData !== 'undefined' && typeof createImageBitmap === 'function') {
+        this.emptyTilePromise ??= createImageBitmap(new ImageData(1, 1));
+        return this.emptyTilePromise;
+      }
       return undefined;
     }
 

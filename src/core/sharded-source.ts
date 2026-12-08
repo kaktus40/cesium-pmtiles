@@ -110,6 +110,13 @@ export class ShardedPMTilesSource {
     if (metadata && typeof metadata === 'object' && resourceName in metadata) {
       return metadata[resourceName];
     }
+    if (resourceName === 'tileset.json' && this.manifest?.tileset_json) {
+      const tilesetUrl = resolveRelativeUrl(this.config.url, this.manifest.tileset_json);
+      const res = await this.fetchImpl(tilesetUrl);
+      if (res.ok) {
+        return await res.text();
+      }
+    }
     return metadata;
   }
 
@@ -226,8 +233,14 @@ export class ShardedPMTilesSource {
       ? resolveRelativeUrl(url, manifest.meta_sqlite)
       : undefined;
 
+    const staticBaseUrl =
+      this.config.subtilesetBaseUrl ??
+      (manifest.meta_dir
+        ? resolveRelativeUrl(url, `${manifest.meta_dir.replace(/\/+$/, '')}/`)
+        : directoryUrl(url));
+
     this.subtilesetResolver = new SubtilesetResolver({
-      staticBaseUrl: this.config.subtilesetBaseUrl ?? directoryUrl(url),
+      staticBaseUrl,
       sqliteUrl,
       sqliteAdapter: this.config.sqliteAdapter,
       fetchImpl: this.fetchImpl,

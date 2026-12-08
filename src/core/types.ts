@@ -65,6 +65,8 @@ export interface ShardsManifest {
   shard_count: number;
   metadata_shard: number;
   meta_sqlite?: string;
+  meta_dir?: string;
+  tileset_json?: string;
   shards: ShardEntry[];
 }
 

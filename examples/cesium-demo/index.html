@@ -4,9 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>cesium-pmtiles — Paris Demo (Terrain + Imagery + 3D Tiles 1.1)</title>
-    <script src="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Cesium.js"></script>
+    <script src="https://cesium.com/downloads/cesiumjs/releases/1.136/Build/Cesium/Cesium.js"></script>
     <link
-      href="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Widgets/widgets.css"
+      href="https://cesium.com/downloads/cesiumjs/releases/1.136/Build/Cesium/Widgets/widgets.css"
       rel="stylesheet"
     />
     <style>
@@ -21,22 +21,89 @@
         background: #0f172a;
         font-family: system-ui, sans-serif;
       }
-      #status {
+      #hud {
         position: absolute;
         top: 12px;
         left: 12px;
         z-index: 10;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        max-width: 460px;
+      }
+      #status,
+      #controls {
         background: rgba(15, 23, 42, 0.85);
         color: #f8fafc;
         padding: 8px 12px;
         border-radius: 6px;
         font-size: 13px;
-        max-width: 460px;
+      }
+      #controls {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px 12px;
+      }
+      #controls[hidden] {
+        display: none;
+      }
+      #controls label {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+      }
+      #buildingsMode {
+        background: #1e293b;
+        color: #f8fafc;
+        border: 1px solid #475569;
+        border-radius: 4px;
+        padding: 4px 8px;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      #buildingsToggle {
+        background: #1e293b;
+        color: #f8fafc;
+        border: 1px solid #475569;
+        border-radius: 4px;
+        padding: 4px 10px;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      #buildingsToggle[aria-pressed='true'] {
+        background: #0284c7;
+        border-color: #38bdf8;
+      }
+      #drapeAlphaControl[hidden] {
+        display: none;
+      }
+      #drapeAlpha {
+        width: 88px;
+        accent-color: #38bdf8;
       }
     </style>
   </head>
   <body>
-    <div id="status">Initializing Paris demo (PMTiles HTTP Range)…</div>
+    <div id="hud">
+      <div id="status">Initializing Paris demo (PMTiles HTTP Range)…</div>
+      <div id="controls" hidden>
+        <button id="buildingsToggle" type="button" aria-pressed="true">Buildings: ON</button>
+        <label for="buildingsMode">
+          Mode
+          <select id="buildingsMode">
+            <option value="drape">Runtime Drape (Ortho 15cm)</option>
+            <option value="solid">Solid Color (Height + COLOR_0)</option>
+          </select>
+        </label>
+        <label id="drapeAlphaControl" for="drapeAlpha" hidden>
+          Alpha
+          <input id="drapeAlpha" type="range" min="0" max="1" step="0.05" value="1" />
+          <span id="drapeAlphaValue">1.00</span>
+        </label>
+      </div>
+    </div>
     <div id="cesiumContainer"></div>
 
     <script type="module">
@@ -62,7 +129,7 @@
       const imageryExt = params.get('imageryExt') ?? 'webp';
       const imageryScheme = params.get('imageryScheme') ?? 'tms';
       const buildingsUrl = new URL(
-        params.get('buildings') ?? './data/buildings_3dtiles.shards.json',
+        params.get('buildings') ?? './data/buildings_3dtiles_fine_z17.shards.json',
         baseUrl,
       ).toString();
 
@@ -259,68 +326,221 @@
           geocoder: false,
         });
 
+        const parseOrthoMetadata = (orthoMeta) => {
+          let rectangle;
+          let minZoom = 0;
+          let maxZoom = 18;
+          const parsedMinZoom = Number(orthoMeta?.minzoom);
+          if (Number.isFinite(parsedMinZoom) && parsedMinZoom >= 0) {
+            minZoom = parsedMinZoom;
+          }
+          const parsedMaxZoom = Number(orthoMeta?.maxzoom);
+          if (Number.isFinite(parsedMaxZoom) && parsedMaxZoom >= 0) {
+            maxZoom = parsedMaxZoom;
+          }
+          const rawBounds = orthoMeta?.bounds;
+          const b =
+            typeof rawBounds === 'string'
+              ? rawBounds.split(',').map(Number)
+              : Array.isArray(rawBounds)
+                ? rawBounds.map(Number)
+                : null;
+          if (b && b.length === 4 && b.every(Number.isFinite)) {
+            rectangle = Cesium.Rectangle.fromDegrees(b[0], b[1], b[2], b[3]);
+          }
+          return { rectangle, minZoom, maxZoom };
+        };
+
+        let createOrthoProvider = null;
         if (imageryUrl) {
           if (useServiceWorker) {
-            let orthoRectangle;
-            let orthoMaxZoom = 18;
+            let orthoMeta = null;
             try {
               const orthoMetaResp = await fetch(`${swPrefix}ortho/layer.json`);
               if (orthoMetaResp.ok) {
-                const orthoMeta = await orthoMetaResp.json();
-                const parsedMaxZoom = Number(orthoMeta?.maxzoom);
-                if (Number.isFinite(parsedMaxZoom) && parsedMaxZoom >= 0) {
-                  orthoMaxZoom = parsedMaxZoom;
-                }
-                const rawBounds = orthoMeta?.bounds;
-                const b =
-                  typeof rawBounds === 'string'
-                    ? rawBounds.split(',').map(Number)
-                    : Array.isArray(rawBounds)
-                      ? rawBounds.map(Number)
-                      : null;
-                if (b && b.length === 4 && b.every(Number.isFinite)) {
-                  orthoRectangle = Cesium.Rectangle.fromDegrees(b[0], b[1], b[2], b[3]);
-                }
+                orthoMeta = await orthoMetaResp.json();
               }
             } catch {}
+            const { rectangle, minZoom, maxZoom } = parseOrthoMetadata(orthoMeta);
 
-            viewer.imageryLayers.addImageryProvider(
+            createOrthoProvider = (minLevel = minZoom) =>
               new Cesium.UrlTemplateImageryProvider({
                 url: `${swPrefix}ortho/{z}/{x}/{y}.${imageryExt}`,
-                maximumLevel: orthoMaxZoom,
-                ...(orthoRectangle ? { rectangle: orthoRectangle } : {}),
-              }),
-            );
+                minimumLevel: minLevel,
+                maximumLevel: maxZoom,
+                ...(rectangle ? { rectangle } : {}),
+              });
+            viewer.imageryLayers.addImageryProvider(createOrthoProvider());
           } else {
             const orthoSource = new ShardedPMTilesSource({
               url: imageryUrl,
               tileFormat: imageryExt,
               yScheme: imageryScheme,
             });
-            viewer.imageryLayers.addImageryProvider(
+            let orthoMeta = null;
+            try {
+              await orthoSource.init();
+              orthoMeta = await orthoSource.getMetadata();
+            } catch {}
+            const { rectangle, minZoom, maxZoom } = parseOrthoMetadata(orthoMeta);
+
+            createOrthoProvider = (minLevel = minZoom) =>
               new PMTilesImageryProvider({
                 source: orthoSource,
                 cesium: Cesium,
-                maximumLevel: 18,
-              }),
-            );
+                minimumLevel: minLevel,
+                maximumLevel: maxZoom,
+                ...(rectangle ? { rectangle } : {}),
+              });
+            viewer.imageryLayers.addImageryProvider(createOrthoProvider());
           }
         }
 
+        const modeLabel = useServiceWorker ? 'Mode A: Service Worker' : 'Mode B: Direct Providers';
+        const controlsEl = document.getElementById('controls');
+        const buildingsToggleBtn = document.getElementById('buildingsToggle');
+        const modeSelect = document.getElementById('buildingsMode');
+        const alphaControlEl = document.getElementById('drapeAlphaControl');
+        const alphaInput = document.getElementById('drapeAlpha');
+        const alphaValueEl = document.getElementById('drapeAlphaValue');
+        let buildingsEnabled = true;
+
+        const solidStyle = new Cesium.Cesium3DTileStyle({
+          defines: {
+            t: '(${height} === undefined || ${height} === null || isNaN(${height})) ? 0.0 : clamp(Number(${height}) / 60.0, 0.0, 1.0)',
+          },
+          color: 'rgba(floor(219 - 79 * ${t}), floor(217 - 44 * ${t}), 209, 1.0)',
+        });
+
+        let tileset = null;
+        let drapeLayer = null;
+        let drapeCustomShader = null;
+
         try {
-          const tileset = await Cesium.Cesium3DTileset.fromUrl(tilesetUrl);
+          tileset = await Cesium.Cesium3DTileset.fromUrl(tilesetUrl);
+          if (createOrthoProvider && tileset.imageryLayers) {
+            drapeLayer = tileset.imageryLayers.addImageryProvider(createOrthoProvider(16));
+            drapeLayer.alpha = 0.0;
+            drapeCustomShader = new Cesium.CustomShader({
+              uniforms: {
+                u_drapeAlpha: { type: Cesium.UniformType.FLOAT, value: 0.0 },
+              },
+              fragmentShaderText: /* glsl */ `
+                void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+                  #ifdef HAS_COLOR_0
+                  vec3 vc = max(fsInput.attributes.color_0.rgb, vec3(0.01));
+                  vec3 denom = mix(vec3(1.0), vc, u_drapeAlpha);
+                  material.diffuse = clamp(material.diffuse / denom, 0.0, 1.0);
+                  #endif
+                }
+              `,
+            });
+            tileset.customShader = drapeCustomShader;
+          }
           viewer.scene.primitives.add(tileset);
-          await frame3DView(viewer, tileset, layerJson);
-          statusEl.textContent = `Paris 3D loaded: Terrain + Imagery + 3D Tiles 1.1 (${
-            useServiceWorker ? 'Mode A: Service Worker' : 'Mode B: Direct Providers'
-          })`;
         } catch (err) {
           console.warn('3D Tiles failed to load (check ?buildings=...):', err);
-          await frame3DView(viewer, null, layerJson);
-          statusEl.textContent = `Terrain + Imagery loaded (${
-            useServiceWorker ? 'Mode A: Service Worker' : 'Mode B: Direct Providers'
-          })`;
+          tileset = null;
         }
+
+        let hoveredFeature = null;
+        const hoveredOriginalColor = new Cesium.Color();
+        const highlightColor = Cesium.Color.fromCssColorString('#ffc740');
+
+        function clearHoverHighlight() {
+          if (
+            hoveredFeature &&
+            hoveredFeature.tileset &&
+            !hoveredFeature.tileset.isDestroyed() &&
+            hoveredFeature.content &&
+            !hoveredFeature.content.isDestroyed()
+          ) {
+            hoveredFeature.color = Cesium.Color.clone(hoveredOriginalColor);
+          }
+          hoveredFeature = null;
+        }
+
+        const hoverHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+        hoverHandler.setInputAction((movement) => {
+          if (!buildingsEnabled || modeSelect.value !== 'solid' || !tileset) {
+            clearHoverHighlight();
+            return;
+          }
+          const picked = viewer.scene.pick(movement.endPosition);
+          if (picked === hoveredFeature) {
+            return;
+          }
+          clearHoverHighlight();
+          if (picked instanceof Cesium.Cesium3DTileFeature && picked.tileset === tileset) {
+            Cesium.Color.clone(picked.color, hoveredOriginalColor);
+            picked.color = Cesium.Color.clone(highlightColor);
+            hoveredFeature = picked;
+          }
+        }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+
+        function applyBuildingsMode(mode) {
+          clearHoverHighlight();
+          if (tileset) {
+            tileset.show = buildingsEnabled;
+            if (buildingsEnabled) {
+              if (mode === 'drape') {
+                tileset.style = undefined;
+                tileset.colorBlendMode = Cesium.Cesium3DTileColorBlendMode.HIGHLIGHT;
+                const alpha = Number(alphaInput.value);
+                if (drapeLayer) drapeLayer.alpha = alpha;
+                if (drapeCustomShader) drapeCustomShader.setUniform('u_drapeAlpha', alpha);
+              } else {
+                if (drapeLayer) drapeLayer.alpha = 0.0;
+                if (drapeCustomShader) drapeCustomShader.setUniform('u_drapeAlpha', 0.0);
+                tileset.colorBlendMode = Cesium.Cesium3DTileColorBlendMode.MIX;
+                tileset.colorBlendAmount = 0.55;
+                tileset.style = solidStyle;
+              }
+            }
+          }
+
+          buildingsToggleBtn.setAttribute('aria-pressed', String(buildingsEnabled));
+          buildingsToggleBtn.textContent = `Buildings: ${buildingsEnabled ? 'ON' : 'OFF'}`;
+          modeSelect.disabled = !buildingsEnabled || !tileset;
+          alphaControlEl.hidden = !buildingsEnabled || !tileset || mode !== 'drape';
+
+          if (!tileset) {
+            statusEl.textContent = `Terrain + Imagery loaded (${modeLabel})`;
+          } else if (!buildingsEnabled) {
+            statusEl.textContent = `Paris 3D (${modeLabel}) — Buildings: OFF`;
+          } else {
+            const label = modeSelect.selectedOptions[0]?.textContent ?? mode;
+            statusEl.textContent = `Paris 3D (${modeLabel}) — Buildings: ${label}`;
+          }
+        }
+
+        buildingsToggleBtn.addEventListener('click', () => {
+          buildingsEnabled = !buildingsEnabled;
+          applyBuildingsMode(modeSelect.value);
+        });
+
+        modeSelect.addEventListener('change', () => {
+          applyBuildingsMode(modeSelect.value);
+        });
+
+        alphaInput.addEventListener('input', () => {
+          const alpha = Number(alphaInput.value);
+          alphaValueEl.textContent = alpha.toFixed(2);
+          if (modeSelect.value === 'drape') {
+            if (drapeLayer) drapeLayer.alpha = alpha;
+            if (drapeCustomShader) drapeCustomShader.setUniform('u_drapeAlpha', alpha);
+          }
+        });
+
+        const initialMode = params.get('buildingsMode') ?? 'drape';
+        if (initialMode === 'off') {
+          buildingsEnabled = false;
+        } else if ([...modeSelect.options].some((o) => o.value === initialMode)) {
+          modeSelect.value = initialMode;
+        }
+        controlsEl.hidden = !tileset;
+        applyBuildingsMode(modeSelect.value);
+        await frame3DView(viewer, tileset, layerJson);
       }
 
       main().catch((err) => {

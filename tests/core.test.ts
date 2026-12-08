@@ -215,6 +215,67 @@ describe('PMTilesArchive & ShardedPMTilesSource', () => {
     expect(new Uint8Array(t0!.data)).toEqual(new Uint8Array([0xaa]));
     expect(new Uint8Array(t1!.data)).toEqual(new Uint8Array([0xbb]));
   });
+
+  it('resolves subtilesets via manifest.meta_dir and falls back to manifest.tileset_json', async () => {
+    const shard0 = buildPMTilesBuffer({
+      tiles: [{ tileId: zxyToTileId(0, 0, 0), data: new Uint8Array([0x01]) }],
+      metadata: { name: 'buildings-fine', format: '3dtiles-1.1-glb' },
+      tileType: TileType.Custom,
+    });
+
+    const manifest = {
+      version: 1,
+      dataset: 'buildings_fine',
+      format: 'pmtiles_v3',
+      strategy: 'tile_column_modulo',
+      shard_count: 1,
+      metadata_shard: 0,
+      meta_dir: 'buildings_meta',
+      tileset_json: 'buildings_meta/tileset.json',
+      shards: [{ index: 0, id: 'p0', file: 'buildings_p0.pmtiles' }],
+    };
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === 'https://cdn.example/data/buildings_fine.shards.json') {
+        return new Response(JSON.stringify(manifest), { status: 200 });
+      }
+      if (url === 'https://cdn.example/data/buildings_meta/sub/14_1_2.json') {
+        return new Response('{"asset":{"version":"1.1"},"root":{"geometricError":12}}', {
+          status: 200,
+        });
+      }
+      if (url === 'https://cdn.example/data/buildings_meta/tileset.json') {
+        return new Response('{"asset":{"version":"1.1"},"geometricError":500}', {
+          status: 200,
+        });
+      }
+      if (url === 'https://cdn.example/data/buildings_p0.pmtiles') {
+        const range = (init?.headers as Record<string, string>)?.Range ?? '';
+        const [, s, e] = /bytes=(\d+)-(\d+)/.exec(range)!;
+        const start = Number(s);
+        const end = Math.min(Number(e), shard0.byteLength - 1);
+        return new Response(shard0.slice(start, end + 1), {
+          status: 206,
+          headers: { 'Content-Range': `bytes ${start}-${end}/${shard0.byteLength}` },
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const source = new ShardedPMTilesSource(
+      { url: 'https://cdn.example/data/buildings_fine.shards.json', tileFormat: 'glb' },
+      { fetchImpl: mockFetch as unknown as typeof fetch },
+    );
+
+    const sub = await source.getSubtileset('sub/14_1_2.json');
+    expect(sub?.source).toBe('static');
+    expect(new TextDecoder().decode(sub!.data)).toContain('"geometricError":12');
+
+    const rootTileset = await source.getMetadataResource('tileset.json');
+    expect(typeof rootTileset).toBe('string');
+    expect(rootTileset as string).toContain('"geometricError":500');
+  });
 });
 
 describe('3D Tiles Dual SubtilesetResolver (SQLite Range + Static sub/*.json)', () => {
