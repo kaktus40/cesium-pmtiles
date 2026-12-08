@@ -17,7 +17,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
           registry-url: 'https://registry.npmjs.org'
           cache: 'npm'
 
@@ -26,11 +26,8 @@ jobs:
       - run: npm test
       - run: npm run build
 
-      - name: Publish to npm with provenance
-        if: ${{ secrets.NPM_TOKEN != '' }}
+      - name: Publish to npm with Trusted Publishing (OIDC)
         run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Create GitHub Release
         run: gh release create "${GITHUB_REF_NAME}" --generate-notes dist/pmtiles-sw.js

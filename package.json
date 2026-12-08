@@ -1,6 +1,6 @@
 {
   "name": "cesium-pmtiles",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Zero-backend browser HTTP Range client for single and sharded PMTiles v3 archives with CesiumJS integration",
   "author": "Farouk Abdou",
   "license": "MIT",
