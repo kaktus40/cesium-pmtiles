@@ -54,6 +54,8 @@ Service Worker
   - [imagery-provider.ts](../src/cesium/imagery-provider.ts): `PMTilesImageryProvider` (`createImageBitmap`).
   - [terrain-provider.ts](../src/cesium/terrain-provider.ts) & [quantized-mesh.ts](../src/cesium/quantized-mesh.ts): `PMTilesTerrainProvider` with built-in `quantized-mesh-1.0` binary decoder (`decodeQuantizedMesh`).
   - [resource-hook.ts](../src/cesium/resource-hook.ts): `installPMTilesResourceHook` for `pmtiles://<alias>/...` URLs.
+  - [building-style.ts](../src/cesium/building-style.ts): `createBuildingStyleShader(...)` — builds a `Cesium3DTileStyle` (height gradient, `COLOR_0` metadata) + a `CustomShader` that blends draped imagery over vertex colors. Exposes `setDrapeAlpha()` and `setDrapingEnabled()`.
+  - [offline-viewer.ts](../src/cesium/offline-viewer.ts): `createOfflineViewer(...)` — builds a Cesium `Viewer` configured for fully local/air-gapped operation (no ion token, no default basemap, no external geocoder).
 
 ---
 
@@ -84,6 +86,56 @@ The [ci.yml](../.github/workflows/ci.yml) workflow automatically runs these chec
 
 ### Observability & Preloading
 `ShardedPMTilesSource` exposes `warmup()` (preloads all shard headers and root directories in parallel) and `getStats()` (`rangeRequests`, `bytesTransferred`, `tileRequests`, `leafCacheHits`, `leafCacheMisses`).
+
+---
+
+### 6. New Helpers: Offline Viewer & Building Style
+
+Two new helpers were added in `src/cesium/` for offline / air-gapped deployments:
+
+#### `createOfflineViewer(options)`
+
+Creates a Cesium `Viewer` with offline-safe defaults:
+- `Cesium.Ion.defaultAccessToken = ''` (no ion requests).
+- `baseLayerPicker: false`, `geocoder: false`, `imageryProvider: false` (no external basemap).
+- `requestRenderMode: true`, `maximumRenderTimeChange: Infinity` (reduces render loop churn).
+
+Usage:
+```ts
+const viewer = createOfflineViewer({
+  cesium: Cesium,
+  container: 'cesiumContainer',
+  terrainProvider: new PMTilesTerrainProvider({ source, cesium: Cesium }),
+  imageryProvider: false,
+});
+```
+
+#### `createBuildingStyleShader(options)`
+
+Builds a `Cesium3DTileStyle` + `CustomShader` pair for 3D building tiles. The style reads `height` / `levels` / `usage` / `wall_material` / `roof_material` / `_FEATURE_ID_0` from feature metadata. The `CustomShader` blends draped ortho imagery over `COLOR_0` vertex colors when present.
+
+Key options:
+- `heightProperty` / `levelsProperty` — metadata property names (defaults: `height`, `levels`).
+- `maxHeightMeters` — normalizes the height gradient (default: `60`).
+- `enableDraping` — when `false`, drape alpha starts at 0 so no ortho textures are bound (useful on coarse 3D tiles / low texture-unit GPUs). Default: `true`.
+
+Returned members:
+- `style` — `Cesium3DTileStyle` to assign to `tileset.style`.
+- `customShader` — `CustomShader` to assign to `tileset.customShader`.
+- `setDrapeAlpha(alpha)` — sets drape alpha clamped to `[0, 1]`.
+- `setDrapingEnabled(enabled)` — enables/disables runtime draping at the shader level.
+- `applyHoverHighlight(feature)` / `clearHoverHighlight(state)` — feature hover highlighting.
+
+Usage:
+```ts
+const { style, customShader, setDrapeAlpha, setDrapingEnabled } =
+  createBuildingStyleShader({ cesium: Cesium, maxHeightMeters: 60 });
+tileset.style = style;
+tileset.customShader = customShader;
+setDrapeAlpha(1.0);
+// or disable draping entirely:
+setDrapingEnabled(false);
+```
 
 ---
 

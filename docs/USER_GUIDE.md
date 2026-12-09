@@ -52,6 +52,9 @@ http://127.0.0.1:8080/?terrain=./data/terrain.shards.json&imagery=./data/ortho.p
 | `imageryScheme` | Imagery Y-axis scheme (`tms` or `xyz`) — default: `tms` | `&imageryScheme=xyz` |
 | `buildings` | Path/URL to 3D Tiles 1.1 `.pmtiles` or `.shards.json` | `&buildings=./data/buildings.shards.json` |
 | `lon`, `lat`, `alt` | Frame the 3D camera at a specific coordinate (degrees, meters) | `&lon=2.35&lat=48.85&alt=1500` |
+| `dataset` | Select the demo dataset preset (`demo` or `demo2`) — loads `/data/` or `/data2/` | `&dataset=demo2` |
+
+> **Second dataset (`demo2`):** loads `examples/pmtiles_demo2/` through `/data2/`. The same three layers are used (terrain, imagery, buildings) but with a different 3D Tiles tiling. See `TICKET_GENERATION_TUILES_3D.md` for the tiling recommendations that make ortho draping stable on `demo2`.
 
 > **Private Browsing note:** In Firefox Private Browsing, Service Workers are disabled for security reasons. The demo automatically detects this and falls back to **Mode B (Direct Providers)**. In normal windows, it uses **Mode A (Service Worker)**.
 
@@ -72,3 +75,55 @@ curl -I -H "Range: bytes=0-126" https://your-domain.com/data/terrain.pmtiles
 ```
 You should see **`HTTP/2 206`** (or `HTTP/1.1 206 Partial Content`) and **`Content-Range: bytes 0-126/...`**.  
 If the server returns `200 OK`, byte-range requests are blocked or on-the-fly gzip compression is interfering — check your `.htaccess` or `nginx.conf`.
+
+---
+
+## 4. Runtime Controls (Draping & Stats)
+
+The demo includes runtime controls to compare **draped ortho** vs **solid color** on the 3D buildings:
+
+| Control | Effect |
+| :--- | :--- |
+| **Mode: Runtime Drape** | Drapes the 15 cm ortho over 3D tiles using a `UrlTemplateImageryProvider` + `CustomShader`. May consume many GPU texture units on large tiles. |
+| **Mode: Solid Color** | Displays buildings with a static height-based color and `COLOR_0` compensation; no ortho textures are bound. |
+| **Drapage: ON / OFF** | Toggles runtime ortho draping at the shader level (alpha 0 = no texture binding). |
+| **Alpha slider** | Adjusts drape intensity (0.0 = invisible, 1.0 = full) when draping is ON. |
+| **Stats panel** | Shows live HTTP request count and transferred kilobytes (via the Resource Timing API). |
+
+**Tip:** On datasets with coarse 3D tiles (for example `demo2`), prefer **Solid Color** or **Drapage: OFF** to avoid the Cesium warning `Draped imagery requires N texture units, truncating`.
+
+---
+
+## 5. Air-Gapped / Offline Deployment
+
+The demo runs fully offline (no Cesium ion token, no external basemap, no geocoder):
+
+1. Host the CesiumJS build assets under `./cesium/` next to your `index.html` (the `serve-demo.mjs` server and GitHub Pages workflow copy them automatically).
+2. Set `window.CESIUM_BASE_URL = './cesium/'` **before** loading `Cesium.js`.
+3. Build the viewer with `createOfflineViewer(...)`:
+   ```ts
+   import { createOfflineViewer } from 'cesium-pmtiles';
+   const viewer = createOfflineViewer({
+     cesium: Cesium,
+     container: 'cesiumContainer',
+     terrainProvider: new PMTilesTerrainProvider({ source: terrainSource, cesium: Cesium }),
+     imageryProvider: false, // add imagery explicitly; no default basemap
+   });
+   ```
+4. Style buildings with `createBuildingStyleShader(...)`:
+   ```ts
+   import { createBuildingStyleShader } from 'cesium-pmtiles';
+   const { style, customShader, setDrapeAlpha, setDrapingEnabled } =
+     createBuildingStyleShader({
+       cesium: Cesium,
+       heightProperty: 'height',
+       levelsProperty: 'levels',
+       maxHeightMeters: 60,
+       enableDraping: true,
+     });
+   tileset.style = style;
+   tileset.customShader = customShader;
+   setDrapeAlpha(1.0); // or setDrapingEnabled(false) to disable draping
+   ```
+
+See `examples/cesium-demo/index.html` for a complete air-gapped example.

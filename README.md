@@ -19,6 +19,8 @@ Streamed directly from static files over HTTP `Range` (`206`):
 - **Aerial Imagery** (`imagery_15cm_z18.shards.json`, 5 WebP shards)
 - **3D Tiles 1.1 Buildings** (`buildings_3dtiles_fine_z17.shards.json`, 6 `.glb` shards + subtilesets)
 
+- **Second dataset preset** (`?dataset=demo2`): loads `examples/pmtiles_demo2/` via `/data2/` (same layers, different 3D Tiles tiling — see `TICKET_GENERATION_TUILES_3D.md` for tiling recommendations).
+
 ---
 
 ## How It Works
@@ -73,6 +75,42 @@ node examples/cesium-demo/serve-demo.mjs --data-dir /path/to/your/archives
 - **Local build (`npm run build`)**: outputs ESM modules (`.js`), TypeScript declarations (`.d.ts`), and the standalone Service Worker (`dist/pmtiles-sw.js`) into `dist/`.
 - **GitHub Actions CI (`.github/workflows/ci.yml`)**: on every push/PR to `main`, runs `typecheck`, `test`, `build`, verifies `.js` and `.d.ts` outputs, and uploads `dist/` as a downloadable artifact (`cesium-pmtiles-dist`).
 - **GitHub Pages (`.github/workflows/pages.yml`)**: builds and deploys the Paris demo (`index.html`, `pmtiles-sw.js`, `dist/`, and `examples/pmtiles_demo/`).
+
+---
+
+## Air-Gapped / Offline Deployment
+
+The demo can run fully offline (no Cesium ion, no external network):
+
+1. Copy the CesiumJS build assets (`./cesium/`) next to your `index.html` (the `serve-demo.mjs` server and GitHub Pages workflow handle this).
+2. Set `window.CESIUM_BASE_URL = './cesium/'` **before** loading `Cesium.js`.
+3. Use `createOfflineViewer(...)` to build a Cesium `Viewer` with no ion token, no default basemap, and no geocoder:
+   ```ts
+   import { createOfflineViewer } from 'cesium-pmtiles';
+   const viewer = createOfflineViewer({
+     cesium: Cesium,
+     container: 'cesiumContainer',
+     terrainProvider,   // PMTilesTerrainProvider or EllipsoidTerrainProvider
+     imageryProvider: false, // no base imagery unless you add one explicitly
+   });
+   ```
+4. Style 3D Tiles buildings with `createBuildingStyleShader(...)`:
+   ```ts
+   import { createBuildingStyleShader } from 'cesium-pmtiles';
+   const { style, customShader, setDrapeAlpha, setDrapingEnabled } =
+     createBuildingStyleShader({
+       cesium: Cesium,
+       heightProperty: 'height',
+       levelsProperty: 'levels',
+       maxHeightMeters: 60,
+       enableDraping: true,   // set false to disable ortho draping on large tiles
+     });
+   tileset.style = style;
+   tileset.customShader = customShader;
+   setDrapeAlpha(1.0); // or 0.0 to disable draping at runtime
+   ```
+
+See `examples/cesium-demo/index.html` for a complete air-gapped example.
 
 ---
 
@@ -160,6 +198,12 @@ viewer.scene.primitives.add(tileset);
 │   ├── core/               # Pure PMTiles v3 & Sharding core (no DOM dependency)
 │   ├── sw/pmtiles-sw.ts    # Service Worker (Mode A, bundled as IIFE into dist/pmtiles-sw.js)
 │   └── cesium/             # Direct providers & pmtiles:// resource hook (Mode B)
+│       ├── imagery-provider.ts
+│       ├── terrain-provider.ts
+│       ├── quantized-mesh.ts
+│       ├── resource-hook.ts
+│       ├── building-style.ts   # createBuildingStyleShader (height gradient + COLOR_0 drape shader)
+│       └── offline-viewer.ts   # createOfflineViewer (air-gapped Cesium Viewer factory)
 ├── examples/
 │   ├── cesium-demo/        # Web demo + local HTTP Range (206) static server
 │   └── pmtiles_demo/       # Paris sample dataset (Terrain + Imagery + 3D Tiles 1.1)

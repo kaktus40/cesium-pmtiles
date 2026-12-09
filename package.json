@@ -67,6 +67,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "cesium": "^1.136.0",
     "tsup": "^8.3.5",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"

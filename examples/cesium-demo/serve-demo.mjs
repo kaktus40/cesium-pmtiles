@@ -1,14 +1,20 @@
-import { createReadStream, statSync } from 'node:fs';
+import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, resolve } from 'node:path';
 
 const args = process.argv.slice(2);
 const dataDirArgIdx = args.indexOf('--data-dir');
+const dataDir2ArgIdx = args.indexOf('--data-dir2');
 const repoRoot = resolve(import.meta.dirname, '../..');
 const dataDir = resolve(
   (dataDirArgIdx !== -1 ? args[dataDirArgIdx + 1] : undefined) ??
     process.env.PMTILES_DATA_DIR ??
     join(repoRoot, 'examples/pmtiles_demo'),
+);
+const dataDir2 = resolve(
+  (dataDir2ArgIdx !== -1 ? args[dataDir2ArgIdx + 1] : undefined) ??
+    process.env.PMTILES_DATA_DIR2 ??
+    join(repoRoot, 'examples/pmtiles_demo2'),
 );
 const port = Number(process.env.PORT ?? 8080);
 
@@ -21,7 +27,15 @@ const MIME_TYPES = {
   '.sqlite': 'application/octet-stream',
   '.css': 'text/css; charset=utf-8',
   '.wasm': 'application/wasm',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
 };
+
+const cesiumBuildDir = resolve(repoRoot, 'node_modules/cesium/Build/Cesium');
 
 function resolveFilePath(urlPath) {
   if (urlPath === '/' || urlPath === '/index.html') {
@@ -32,6 +46,12 @@ function resolveFilePath(urlPath) {
   }
   if (urlPath.startsWith('/dist/')) {
     return join(repoRoot, urlPath);
+  }
+  if (urlPath.startsWith('/cesium/')) {
+    return join(cesiumBuildDir, urlPath.slice('/cesium/'.length));
+  }
+  if (urlPath.startsWith('/data2/')) {
+    return join(dataDir2, urlPath.slice('/data2/'.length));
   }
   if (urlPath.startsWith('/data/')) {
     return join(dataDir, urlPath.slice('/data/'.length));
@@ -118,4 +138,8 @@ const server = createServer((req, res) => {
 server.listen(port, '127.0.0.1', () => {
   console.log(`cesium-pmtiles demo available at http://localhost:${port}/ (or http://127.0.0.1:${port}/)`);
   console.log(`Archives directory (/data/): ${dataDir}`);
+  console.log(`Archives directory (/data2/): ${dataDir2}`);
+  if (!existsSync(join(cesiumBuildDir, 'Cesium.js'))) {
+    console.warn(`Warning: Cesium build not found at ${cesiumBuildDir}. Install the 'cesium' package for the local/offline demo.`);
+  }
 });

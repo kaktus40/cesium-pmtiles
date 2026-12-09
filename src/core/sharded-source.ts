@@ -117,6 +117,21 @@ export class ShardedPMTilesSource {
         return await res.text();
       }
     }
+    // Static-hosting fallback: try a file next to the manifest/archive (e.g. tileset.json in meta_dir context).
+    if (this.manifest?.meta_dir || this.manifest?.tileset_json) {
+      const base = this.manifest?.meta_dir
+        ? resolveRelativeUrl(this.config.url, `${this.manifest.meta_dir.replace(/\/+$/, '')}/`)
+        : directoryUrl(this.config.url);
+      const res = await this.fetchImpl(resolveRelativeUrl(base, resourceName));
+      if (res.ok) {
+        const text = await res.text();
+        try {
+          return JSON.parse(text);
+        } catch {
+          return text;
+        }
+      }
+    }
     return metadata;
   }
 
@@ -239,10 +254,17 @@ export class ShardedPMTilesSource {
         ? resolveRelativeUrl(url, `${manifest.meta_dir.replace(/\/+$/, '')}/`)
         : directoryUrl(url));
 
+    // Prefer static meta_dir/tileset_json resources for pure static hosting.
+    // Keep SQLite Range fallback when sqlite metadata is declared.
+    const strategyOrder = manifest.meta_dir || manifest.tileset_json
+      ? (['static', 'sqlite'] as Array<'static' | 'sqlite'>)
+      : (['sqlite', 'static'] as Array<'static' | 'sqlite'>);
+
     this.subtilesetResolver = new SubtilesetResolver({
       staticBaseUrl,
       sqliteUrl,
       sqliteAdapter: this.config.sqliteAdapter,
+      strategyOrder,
       fetchImpl: this.fetchImpl,
       decompressGzip: this.config.decompressGzip,
     });

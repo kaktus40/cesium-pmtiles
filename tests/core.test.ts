@@ -216,6 +216,66 @@ describe('PMTilesArchive & ShardedPMTilesSource', () => {
     expect(new Uint8Array(t1!.data)).toEqual(new Uint8Array([0xbb]));
   });
 
+  it('resolves tileset_json and sub/*.json from static meta_dir without sqlite adapter (air-gapped/static hosting)', async () => {
+    const shard0 = buildPMTilesBuffer({
+      tiles: [{ tileId: zxyToTileId(0, 0, 0), data: new Uint8Array([0x01]) }],
+      metadata: { name: 'buildings-static', format: '3dtiles-1.1-glb' },
+      tileType: TileType.Custom,
+    });
+
+    const manifest = {
+      version: 1,
+      dataset: 'buildings_static',
+      format: 'pmtiles_v3',
+      strategy: 'tile_column_modulo',
+      shard_count: 1,
+      metadata_shard: 0,
+      meta_dir: 'meta',
+      tileset_json: 'meta/tileset.json',
+      shards: [{ index: 0, id: 'p0', file: 'buildings_p0.pmtiles' }],
+    };
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === 'https://cdn.example/data/buildings.shards.json') {
+        return new Response(JSON.stringify(manifest), { status: 200 });
+      }
+      if (url === 'https://cdn.example/data/meta/tileset.json') {
+        return new Response('{"asset":{"version":"1.1"},"geometricError":500,"root":{}}', { status: 200 });
+      }
+      if (url === 'https://cdn.example/data/meta/sub/0_0_0.json') {
+        return new Response('{"asset":{"version":"1.1"},"root":{"geometricError":10}}', { status: 200 });
+      }
+      if (url === 'https://cdn.example/data/buildings_p0.pmtiles') {
+        const range = (init?.headers as Record<string, string>)?.Range ?? '';
+        const [, s, e] = /bytes=(\d+)-(\d+)/.exec(range)!;
+        const start = Number(s);
+        const end = Math.min(Number(e), shard0.byteLength - 1);
+        return new Response(shard0.slice(start, end + 1), {
+          status: 206,
+          headers: { 'Content-Range': `bytes ${start}-${end}/${shard0.byteLength}` },
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const source = new ShardedPMTilesSource(
+      { url: 'https://cdn.example/data/buildings.shards.json', tileFormat: 'glb' },
+      { fetchImpl: mockFetch as unknown as typeof fetch },
+    );
+
+    const rootTileset = await source.getMetadataResource('tileset.json');
+    expect(typeof rootTileset).toBe('string');
+    expect(rootTileset as string).toContain('"geometricError":500');
+
+    const sub = await source.getSubtileset('sub/0_0_0.json');
+    expect(sub?.source).toBe('static');
+    expect(new TextDecoder().decode(sub!.data)).toContain('"geometricError":10');
+
+    // Ensure no sqlite/meta.sqlite was requested.
+    expect(mockFetch.mock.calls.some(([u]) => String(u).includes('.sqlite'))).toBe(false);
+  });
+
   it('resolves subtilesets via manifest.meta_dir and falls back to manifest.tileset_json', async () => {
     const shard0 = buildPMTilesBuffer({
       tiles: [{ tileId: zxyToTileId(0, 0, 0), data: new Uint8Array([0x01]) }],
