@@ -6,6 +6,14 @@
  * alias, and answers by HTTP Range reads against the registered shards
  * with the correct terrain/imagery/model content types. The page-side
  * providers remain the fallback when no Service Worker is registered.
+ *
+ * Caching: raw tile bytes and leaf directories are cached inside each
+ * shard archive, subtilesets/metadata resources inside the source, and
+ * — on top of that — this router caches *decompressed* terrain/GLB
+ * bodies (`decompressedTileCacheSize`, default 128) so a tile Cesium
+ * revisits after evicting its own cache does not pay the gunzip again.
+ * Cached buffers are shared read-only; `new Response(buffer)` copies
+ * them into the response body.
  */
 import {
   DatasetConfig,
@@ -36,6 +44,12 @@ export interface PMTilesSwOptions {
   prefix?: string;
   datasets?: Record<string, SwDatasetConfig>;
   fetchImpl?: typeof fetch;
+  /**
+   * Maximum decompressed terrain/GLB tile bodies kept in the router
+   * cache (default: 128; `0` disables). Keyed by dataset alias and tile
+   * coordinates; concurrent duplicates coalesce, failures self-evict.
+   */
+  decompressedTileCacheSize?: number;
 }
 
 const TILE_REGEX = /^(\d+)\/(\d+)\/(\d+)\.(terrain|webp|png|jpe?g|glb|pbf|mvt)$/i;
@@ -50,6 +64,25 @@ const CONTENT_TYPES: Record<string, string> = {
   pbf: 'application/vnd.mapbox-vector-tile',
   mvt: 'application/vnd.mapbox-vector-tile',
 };
+
+/**
+ * Return `bytes` as an `ArrayBuffer` without copying when it already
+ * spans its whole standalone buffer (the usual case after
+ * `decompressGzip`); copy only for partial views.
+ */
+function toStandaloneArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  if (
+    bytes.byteOffset === 0 &&
+    bytes.buffer.byteLength === bytes.byteLength &&
+    bytes.buffer instanceof ArrayBuffer
+  ) {
+    return bytes.buffer;
+  }
+  return bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength,
+  ) as ArrayBuffer;
+}
 
 function normalizeFormat(ext: string): TileFormat {
   const lower = ext.toLowerCase();
@@ -71,10 +104,14 @@ export class PMTilesSwRouter {
   private prefix: string;
   private readonly sources = new Map<string, { source: ShardedPMTilesSource; requestYScheme?: YScheme }>();
   private readonly fetchImpl?: typeof fetch;
+  private readonly decompressedCacheSize: number;
+  /** Decompressed terrain/GLB bodies by `${alias}:${z}/${x}/${y}.${ext}` (promises, true LRU). */
+  private readonly decompressedCache = new Map<string, Promise<ArrayBuffer>>();
 
   constructor(options: PMTilesSwOptions = {}) {
     this.prefix = options.prefix ?? '/__pmtiles__/';
     this.fetchImpl = options.fetchImpl;
+    this.decompressedCacheSize = Math.max(0, options.decompressedTileCacheSize ?? 128);
     if (options.datasets) {
       this.registerDatasets(options.datasets);
     }
@@ -108,6 +145,32 @@ export class PMTilesSwRouter {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Run `produce()` (one gzip decompression) through the decompressed-body
+   * LRU: concurrent duplicates coalesce onto one gunzip, hits refresh
+   * recency, failures self-evict so the next request retries.
+   */
+  private decompressTileCached(key: string, produce: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> {
+    if (this.decompressedCacheSize <= 0) return produce();
+    const cached = this.decompressedCache.get(key);
+    if (cached) {
+      this.decompressedCache.delete(key);
+      this.decompressedCache.set(key, cached);
+      return cached;
+    }
+    const promise = produce();
+    this.decompressedCache.set(key, promise);
+    promise.catch(() => {
+      if (this.decompressedCache.get(key) === promise) this.decompressedCache.delete(key);
+    });
+    while (this.decompressedCache.size > this.decompressedCacheSize) {
+      const oldest = this.decompressedCache.keys().next().value;
+      if (oldest === undefined || oldest === key) break;
+      this.decompressedCache.delete(oldest);
+    }
+    return promise;
   }
 
   async handleRequest(request: Request): Promise<Response> {
@@ -148,14 +211,14 @@ export class PMTilesSwRouter {
 
         let bodyData: ArrayBuffer = tile.data;
         if ((ext === 'terrain' || ext === 'glb') && (tile.isGzipped || isGzipBytes(bodyData))) {
-          const decompressed = await decompressGzip(
-            new Uint8Array(bodyData),
-            source.config.decompressGzip,
+          const compressed = new Uint8Array(bodyData);
+          bodyData = await this.decompressTileCached(
+            `${alias}:${z}/${x}/${y}.${ext}`,
+            async () =>
+              toStandaloneArrayBuffer(
+                await decompressGzip(compressed, source.config.decompressGzip),
+              ),
           );
-          bodyData = decompressed.buffer.slice(
-            decompressed.byteOffset,
-            decompressed.byteOffset + decompressed.byteLength,
-          ) as ArrayBuffer;
         }
 
         const headers: Record<string, string> = {

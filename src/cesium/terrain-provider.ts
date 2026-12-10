@@ -5,9 +5,34 @@
  * `y` is TMS-oriented (origin at the south); this provider converts to the
  * dataset's stored scheme, fetches the `.terrain` payload through
  * `ShardedPMTilesSource`, and decodes it with `decodeQuantizedMesh`.
+ *
+ * Decoded meshes are kept in a promise LRU (`tileCacheMaxEntries`,
+ * default 96): Cesium may re-request a tile after its own cache evicts
+ * it, and a hit then skips the Range fetch + gunzip + mesh decode
+ * entirely. The decompressed bytes are handed to the decoder without
+ * copying when they already span a standalone buffer.
  */
 import { decompressGzip, isGzipBytes, ShardedPMTilesSource, YScheme } from '../core';
-import { decodeQuantizedMesh } from './quantized-mesh';
+import { DecodedQuantizedMesh, decodeQuantizedMesh } from './quantized-mesh';
+
+/**
+ * Return `bytes` as an `ArrayBuffer` without copying when it already
+ * spans its whole standalone buffer (the usual case after
+ * `decompressGzip`); copy only for partial views.
+ */
+function toStandaloneArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  if (
+    bytes.byteOffset === 0 &&
+    bytes.buffer.byteLength === bytes.byteLength &&
+    bytes.buffer instanceof ArrayBuffer
+  ) {
+    return bytes.buffer;
+  }
+  return bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength,
+  ) as ArrayBuffer;
+}
 
 /**
  * Options for the direct (Mode B) quantized-mesh terrain provider.
@@ -23,6 +48,11 @@ export interface PMTilesTerrainProviderOptions {
   requestVertexNormals?: boolean;
   requestWaterMask?: boolean;
   credit?: string;
+  /**
+   * Maximum decoded quantized meshes kept in the tile cache (default: 96;
+   * `0` disables). Keyed by requested `(level, x, y)`.
+   */
+  tileCacheMaxEntries?: number;
 }
 
 /**
@@ -41,6 +71,13 @@ export class PMTilesTerrainProvider {
 
   private readonly Cesium: any;
   private readonly requestYScheme: YScheme;
+  private readonly tileCacheMaxEntries: number;
+  /**
+   * LRU of decoded meshes by `${level}/${x}/${y}` request coordinates.
+   * Promises coalesce concurrent duplicate requests; failures evict
+   * themselves so a later request retries.
+   */
+  private readonly meshCache = new Map<string, Promise<DecodedQuantizedMesh | null>>();
   private layerJson: Record<string, any> = {};
 
   constructor(options: PMTilesTerrainProviderOptions) {
@@ -53,6 +90,7 @@ export class PMTilesTerrainProvider {
     this.hasWaterMask = options.requestWaterMask ?? false;
     this.hasVertexNormals = options.requestVertexNormals ?? false;
     this.requestYScheme = options.requestYScheme ?? 'tms';
+    this.tileCacheMaxEntries = Math.max(0, options.tileCacheMaxEntries ?? 96);
     this.availability = new Cesium.TileAvailability(this.tilingScheme, 22);
 
     this.readyPromise = this.initialize();
@@ -100,19 +138,59 @@ export class PMTilesTerrainProvider {
     return true;
   }
 
+  /**
+   * Fetch + gunzip + decode one tile, through the decoded-mesh cache.
+   * Returns `null` when the archive has no such tile.
+   */
+  private decodeTileGeometry(
+    x: number,
+    y: number,
+    level: number,
+  ): Promise<DecodedQuantizedMesh | null> {
+    const key = `${level}/${x}/${y}`;
+    if (this.tileCacheMaxEntries > 0) {
+      const cached = this.meshCache.get(key);
+      if (cached) {
+        // Refresh recency (true LRU): re-insert at the Map tail.
+        this.meshCache.delete(key);
+        this.meshCache.set(key, cached);
+        return cached;
+      }
+    }
+    const promise = (async (): Promise<DecodedQuantizedMesh | null> => {
+      const tile = await this.source.getTile(level, x, y, this.requestYScheme);
+      if (!tile) return null;
+      let bytes: Uint8Array = new Uint8Array(tile.data);
+      if (tile.isGzipped || isGzipBytes(bytes)) {
+        bytes = await decompressGzip(bytes, this.source.config.decompressGzip);
+      }
+      return decodeQuantizedMesh(toStandaloneArrayBuffer(bytes));
+    })();
+    if (this.tileCacheMaxEntries > 0) {
+      // Evict on failure or absence so later requests retry, not replay.
+      promise.then(
+        (mesh) => {
+          if (mesh === null && this.meshCache.get(key) === promise) this.meshCache.delete(key);
+        },
+        () => {
+          if (this.meshCache.get(key) === promise) this.meshCache.delete(key);
+        },
+      );
+      this.meshCache.set(key, promise);
+      while (this.meshCache.size > this.tileCacheMaxEntries) {
+        const oldest = this.meshCache.keys().next().value;
+        if (oldest === undefined || oldest === key) break;
+        this.meshCache.delete(oldest);
+      }
+    }
+    return promise;
+  }
+
   async requestTileGeometry(x: number, y: number, level: number): Promise<any> {
-    const tile = await this.source.getTile(level, x, y, this.requestYScheme);
-    if (!tile) {
+    const mesh = await this.decodeTileGeometry(x, y, level);
+    if (!mesh) {
       return undefined;
     }
-
-    let bytes: Uint8Array = new Uint8Array(tile.data);
-    if (tile.isGzipped || isGzipBytes(bytes)) {
-      bytes = await decompressGzip(bytes, this.source.config.decompressGzip);
-    }
-
-    const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-    const mesh = decodeQuantizedMesh(buffer);
 
     return new this.Cesium.QuantizedMeshTerrainData({
       quantizedVertices: mesh.quantizedVertices,

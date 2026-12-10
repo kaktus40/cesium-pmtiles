@@ -6,6 +6,14 @@
  * `pmtiles://<alias>/...` URLs (tileset JSON, subtilesets, `.glb`,
  * `.terrain`) against registered `ShardedPMTilesSource`s — the same data
  * as the Service Worker mode, without registering a Service Worker.
+ *
+ * Performance invariants: raw tile bytes come from the archive tile
+ * cache and subtileset/metadata resolutions are cached by the source;
+ * additionally this hook caches *decompressed* terrain/GLB bodies
+ * (128-entry promise LRU per installation) so Cesium revisits do not
+ * repeat the gunzip. Returned buffers are still copies: Cesium loaders
+ * may transfer/detach the `ArrayBuffer` they receive (e.g. Draco decode
+ * workers), so the cached/shared bytes must never be handed out directly.
  */
 import { decompressGzip, isGzipBytes, ShardedPMTilesSource, YScheme } from '../core';
 
@@ -25,6 +33,57 @@ export interface PMTilesRegistryEntry {
 export type PMTilesRegistry = Map<string, PMTilesRegistryEntry | ShardedPMTilesSource>;
 
 const TILE_REGEX = /^(\d+)\/(\d+)\/(\d+)\.(terrain|webp|png|jpe?g|glb|pbf|mvt)$/i;
+
+/** Maximum decompressed tile bodies cached per hook installation. */
+const DECOMPRESSED_CACHE_SIZE = 128;
+
+/**
+ * Return `bytes` as an `ArrayBuffer` without copying when it already
+ * spans its whole standalone buffer (the usual case after
+ * `decompressGzip`); copy only for partial views.
+ */
+function toStandaloneArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  if (
+    bytes.byteOffset === 0 &&
+    bytes.buffer.byteLength === bytes.byteLength &&
+    bytes.buffer instanceof ArrayBuffer
+  ) {
+    return bytes.buffer;
+  }
+  return bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength,
+  ) as ArrayBuffer;
+}
+
+/**
+ * Run `produce()` (one gzip decompression) through a promise LRU cache:
+ * concurrent duplicates coalesce, hits refresh recency, failures
+ * self-evict so the next request retries.
+ */
+function decompressCached(
+  cache: Map<string, Promise<ArrayBuffer>>,
+  key: string,
+  produce: () => Promise<ArrayBuffer>,
+): Promise<ArrayBuffer> {
+  const cached = cache.get(key);
+  if (cached) {
+    cache.delete(key);
+    cache.set(key, cached);
+    return cached;
+  }
+  const promise = produce();
+  cache.set(key, promise);
+  promise.catch(() => {
+    if (cache.get(key) === promise) cache.delete(key);
+  });
+  while (cache.size > DECOMPRESSED_CACHE_SIZE) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined || oldest === key) break;
+    cache.delete(oldest);
+  }
+  return promise;
+}
 
 function parsePMTilesUrl(url: string): { alias: string; path: string } | null {
   if (!url.startsWith('pmtiles://')) return null;
@@ -53,6 +112,8 @@ export function installPMTilesResourceHook(
 ): () => void {
   const proto = cesiumResource.prototype;
   const originalFetch = proto.fetch;
+  /** Decompressed tile bodies for this installation, keyed `${alias}:${path}`. */
+  const decompressedCache = new Map<string, Promise<ArrayBuffer>>();
 
   proto.fetch = function patchedFetch(this: { url: string }, options?: unknown) {
     const parsed = parsePMTilesUrl(this.url);
@@ -69,7 +130,7 @@ export function installPMTilesResourceHook(
     const requestYScheme =
       regEntry instanceof ShardedPMTilesSource ? undefined : regEntry.requestYScheme;
 
-    return resolveResource(source, parsed.path, requestYScheme, options);
+    return resolveResource(source, parsed.alias, parsed.path, requestYScheme, options, decompressedCache);
   };
 
   return () => {
@@ -79,9 +140,11 @@ export function installPMTilesResourceHook(
 
 async function resolveResource(
   source: ShardedPMTilesSource,
+  alias: string,
   resourcePath: string,
   requestYScheme?: YScheme,
   options?: unknown,
+  decompressedCache?: Map<string, Promise<ArrayBuffer>>,
 ): Promise<unknown> {
   const responseType = (options as { responseType?: string } | undefined)?.responseType;
 
@@ -100,6 +163,19 @@ async function resolveResource(
 
     let bytes: Uint8Array = new Uint8Array(tile.data);
     if ((ext === 'terrain' || ext === 'glb') && (tile.isGzipped || isGzipBytes(bytes))) {
+      if (decompressedCache) {
+        const decompressed = await decompressCached(
+          decompressedCache,
+          `${alias}:${resourcePath}`,
+          async () =>
+            toStandaloneArrayBuffer(
+              await decompressGzip(bytes, source.config.decompressGzip),
+            ),
+        );
+        // Defensive copy: the cached buffer is shared, and Cesium loaders
+        // may transfer/detach the ArrayBuffer they receive.
+        return decompressed.slice(0);
+      }
       bytes = await decompressGzip(bytes, source.config.decompressGzip);
     }
 

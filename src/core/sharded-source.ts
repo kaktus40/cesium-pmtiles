@@ -6,6 +6,12 @@
  * hides that routing (and XYZ/TMS Y-scheme conversion) behind the same
  * `getTile(z, x, y)` surface used for a single archive, and is the data
  * source consumed by both the Cesium providers and the Service Worker.
+ *
+ * Performance invariants: `init()` coalesces concurrent callers onto one
+ * manifest load; external metadata resources (`tileset.json`, static
+ * `meta_dir` files) are fetched once through a promise cache; subtileset
+ * resolutions go through `SubtilesetResolver`'s own LRU. `invalidate()`
+ * clears archive caches, the subtileset cache, and the metadata cache.
  */
 import { PMTilesArchive } from './archive';
 import { flipY, zxyToTileId } from './hilbert';
@@ -59,6 +65,17 @@ export class ShardedPMTilesSource {
   private readonly fetcher: RangeFetcher;
   private readonly fetchImpl: typeof fetch;
   private readonly yScheme: YScheme;
+  /**
+   * Externally fetched metadata resources (`tileset.json` via
+   * `manifest.tileset_json`, or static `meta_dir` files), cached as
+   * promises keyed by absolute URL. Cesium re-requests `tileset.json`
+   * on every tileset (re)load — notably through the Service Worker —
+   * and without this cache each request repeats the HTTP fetch. Only
+   * texts are cached (success or `null` for non-OK); the caller parses
+   * per branch as before. Rejections self-evict. Cleared by
+   * `invalidate()`.
+   */
+  private readonly metadataResourceCache = new Map<string, Promise<string | null>>();
 
   private manifest: ShardsManifest | null = null;
   private archives: PMTilesArchive[] = [];
@@ -125,9 +142,9 @@ export class ShardedPMTilesSource {
     }
     if (resourceName === 'tileset.json' && this.manifest?.tileset_json) {
       const tilesetUrl = resolveRelativeUrl(this.config.url, this.manifest.tileset_json);
-      const res = await this.fetchImpl(tilesetUrl);
-      if (res.ok) {
-        return await res.text();
+      const text = await this.fetchMetadataTextCached(tilesetUrl);
+      if (text !== null) {
+        return text;
       }
     }
     // Static-hosting fallback: try a file next to the manifest/archive (e.g. tileset.json in meta_dir context).
@@ -135,9 +152,8 @@ export class ShardedPMTilesSource {
       const base = this.manifest?.meta_dir
         ? resolveRelativeUrl(this.config.url, `${this.manifest.meta_dir.replace(/\/+$/, '')}/`)
         : directoryUrl(this.config.url);
-      const res = await this.fetchImpl(resolveRelativeUrl(base, resourceName));
-      if (res.ok) {
-        const text = await res.text();
+      const text = await this.fetchMetadataTextCached(resolveRelativeUrl(base, resourceName));
+      if (text !== null) {
         try {
           return JSON.parse(text);
         } catch {
@@ -146,6 +162,26 @@ export class ShardedPMTilesSource {
       }
     }
     return metadata;
+  }
+
+  /**
+   * Fetch a metadata resource URL as text through the promise cache:
+   * concurrent and repeat requests share one HTTP fetch. Resolves to
+   * `null` for non-OK responses (cached — static metadata does not
+   * appear/disappear during a session; `invalidate()` clears it).
+   */
+  private fetchMetadataTextCached(url: string): Promise<string | null> {
+    const cached = this.metadataResourceCache.get(url);
+    if (cached) return cached;
+    const promise = (async () => {
+      const res = await this.fetchImpl(url);
+      return res.ok ? await res.text() : null;
+    })();
+    this.metadataResourceCache.set(url, promise);
+    promise.catch(() => {
+      if (this.metadataResourceCache.get(url) === promise) this.metadataResourceCache.delete(url);
+    });
+    return promise;
   }
 
   /**
@@ -187,6 +223,8 @@ export class ShardedPMTilesSource {
     for (const archive of this.archives) {
       archive.invalidate();
     }
+    this.subtilesetResolver?.clearCache();
+    this.metadataResourceCache.clear();
   }
 
   /**
@@ -225,6 +263,7 @@ export class ShardedPMTilesSource {
     const archiveOpts = {
       fetcher: this.fetcher,
       leafCacheSize: this.config.leafCacheSize,
+      tileCacheSize: this.config.tileCacheSize,
       decompressGzip: this.config.decompressGzip,
     };
 

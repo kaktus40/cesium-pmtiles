@@ -38,11 +38,14 @@ import { CogTerrainProvider } from '../src/cesium/cog-terrain-provider';
 class FakeWorker implements CogWorkerLike {
   private readonly listeners = new Set<(event: { data: unknown }) => void>();
   terminated = false;
+  /** Every request posted by the client, for protocol assertions. */
+  readonly requests: CogWorkerDecodeRequest[] = [];
 
   constructor(private readonly fetcher: RangeFetcher) {}
 
   postMessage(message: unknown): void {
     const request = message as CogWorkerDecodeRequest;
+    this.requests.push(request);
     void runCogWorkerJob(request, this.fetcher).then((response) => {
       queueMicrotask(() => {
         for (const listener of this.listeners) listener({ data: response });
@@ -279,6 +282,73 @@ describe('COG worker decoding + heightmap terrain (Phase 3)', () => {
     expect(data.options.buffer).toBeInstanceOf(Float32Array);
     expect(data.options.buffer.length).toBe(17 * 17);
     expect(data.options.minimumHeight).toBeLessThan(data.options.maximumHeight);
+  });
+
+  it('sends metadata once per URL, then omits it (worker-side cache)', async () => {
+    const worker = new FakeWorker(new RangeFetcher());
+    const decoder = new CogWorkerDecoder(worker);
+    const url = `${baseUrl}/test_terrain_fp.cog.tif`;
+    const meta = await decoder.readMetadata(url);
+
+    const first = await decoder.decodeFloat32(url, meta, 0, 0);
+    const second = await decoder.decodeFloat32(url, meta, 0, 0);
+
+    const tileJobs = worker.requests.filter((r) => r.kind === 'float32');
+    expect(tileJobs).toHaveLength(2);
+    // readMetadata primed the worker cache, so both tile jobs omit the
+    // metadata payload yet still decode identically.
+    expect(tileJobs[0]?.metadata).toBeUndefined();
+    expect(tileJobs[1]?.metadata).toBeUndefined();
+    expect(Array.from(second.heights)).toEqual(Array.from(first.heights));
+
+    // A fresh metadata object for the same URL is sent again (refresh).
+    const reparsed = await readCogMetadata(url, new RangeFetcher());
+    await decoder.decodeFloat32(url, reparsed, 0, 0);
+    const tileJobsAfter = worker.requests.filter((r) => r.kind === 'float32');
+    expect(tileJobsAfter[2]?.metadata).toBe(reparsed);
+    decoder.dispose();
+  });
+
+  it('caches decoded DEM tiles across terrain requests (counted fetches)', async () => {
+    let fetchCount = 0;
+    const countingFetch = (async (input: any, init?: any) => {
+      fetchCount++;
+      return fetch(input, init);
+    }) as typeof fetch;
+    const fetcher = new RangeFetcher(countingFetch);
+    const provider = new CogTerrainProvider({
+      url: `${baseUrl}/test_terrain.cog.tif`,
+      cesium: makeFakeCesium(),
+      rangeFetcher: fetcher,
+      width: 17,
+      height: 17,
+    });
+    await provider.readyPromise;
+
+    fetchCount = 0;
+    await provider.requestTileGeometry(0, 0, 0);
+    const firstRequests = fetchCount;
+    expect(firstRequests).toBeGreaterThan(0);
+
+    // Same tile again: fully served from the height cache.
+    fetchCount = 0;
+    const cached: any = await provider.requestTileGeometry(0, 0, 0);
+    expect(fetchCount).toBe(0);
+    expect(cached.options.buffer).toBeInstanceOf(Float32Array);
+
+    // With the cache disabled, the same request fetches again.
+    const uncached = new CogTerrainProvider({
+      url: `${baseUrl}/test_terrain.cog.tif`,
+      cesium: makeFakeCesium(),
+      rangeFetcher: fetcher,
+      width: 17,
+      height: 17,
+      tileCacheMaxEntries: 0,
+    });
+    await uncached.readyPromise;
+    fetchCount = 0;
+    await uncached.requestTileGeometry(0, 0, 0);
+    expect(fetchCount).toBe(firstRequests);
   });
 
   it('serves heightmap terrain decoded through the worker', async () => {

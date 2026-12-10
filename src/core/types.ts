@@ -194,6 +194,13 @@ export interface DatasetConfig {
   tileFormat?: TileFormat;
   /** Maximum decoded leaf directories cached in memory per archive (default: 256). */
   leafCacheSize?: number;
+  /**
+   * Maximum raw tile payloads cached in memory per archive (default: 128;
+   * `0` disables). Repeated requests for the same tile (Cesium revisits,
+   * SW re-dispatch) then skip the Range fetch; the cached `ArrayBuffer`
+   * is shared read-only between callers.
+   */
+  tileCacheSize?: number;
   /** Optional static base URL for pre-extracted `sub/*.json` 3D Tiles subtilesets. */
   subtilesetBaseUrl?: string;
   /** Optional SQLite HTTP-Range adapter (e.g. sql.js-httpvfs) for `meta_sqlite`. */

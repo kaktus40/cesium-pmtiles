@@ -23,10 +23,17 @@
  *     as-is; no custom serialisation is needed. The trade-off is one clone
  *     of the metadata per job (tile offset arrays can be a few thousand
  *     numbers — negligible next to a tile decode).
- *   - Results are transferred, not copied: the worker copies the decoded
- *     typed array into a standalone `ArrayBuffer` and lists it in the
- *     `postMessage` transfer list, so the main thread receives it at zero
- *     copy cost and the worker retains no reference to it.
+ *   - Results are transferred, not copied: decoded tiles already live in
+ *     a fresh standalone `ArrayBuffer` in the common case, so that buffer
+ *     is listed in the `postMessage` transfer list directly (zero copy);
+ *     the copy fallback only runs when the typed array is a view into a
+ *     larger buffer. The worker retains no reference after transfer.
+ *   - Metadata is sent once per URL: the client omits `metadata` from tile
+ *     jobs after the worker has it (tracked by object identity, and primed
+ *     by `readMetadata`), and the worker caches it per `RangeFetcher`
+ *     (a `WeakMap`, so worker entries and test doubles sharing one fetcher
+ *     share the cache). Tile jobs whose metadata object changed are
+ *     re-sent and refresh the cached copy.
  *   - Jobs are correlated by a monotonically increasing numeric `id`;
  *     concurrent decodes are supported and may complete out of order.
  *   - `runCogWorkerJob` never throws: decoder errors are returned as
@@ -34,8 +41,8 @@
  *     thread, so a failing tile rejects exactly its own promise.
  *   - The worker owns its `RangeFetcher` (bounded concurrency + retries);
  *     the main-thread fetcher is not shared. Metadata jobs let providers
- *     parse headers in the worker too; tile jobs still receive the parsed
- *     metadata unless the caller uses `CogWorkerDecoder.readMetadata`.
+ *     parse headers in the worker too; tile jobs then omit the metadata
+ *     (sent once per URL, cached worker-side — see above).
  */
 
 import { decodeCogTileFloat32, decodeCogTileSamples, readCogMetadata } from './cog-decoder';
@@ -65,8 +72,10 @@ export interface CogWorkerDecodeRequest {
   url: string;
   /**
    * Parsed TIFF metadata of the COG (structured-cloneable plain data).
-   * Required for `samples`/`float32` jobs; ignored for `metadata` jobs
-   * (the worker parses the header itself).
+   * Required on the first `samples`/`float32` job per URL (or primed by a
+   * `metadata` job); later jobs for the same fetcher may omit it and the
+   * worker reuses its cached copy. Ignored for `metadata` jobs (the
+   * worker parses the header itself).
    */
   metadata?: TiffMetadata;
   /** Reduced-resolution level to decode, or undefined for full resolution. */
@@ -131,15 +140,49 @@ export interface CogWorkerLike {
   terminate?: () => void;
 }
 
-/** Copy a typed array's bytes into a standalone, transferable ArrayBuffer. */
+/**
+ * Return a typed array's bytes as a transferable `ArrayBuffer`, copying
+ * only when necessary.
+ *
+ * Decoders allocate a fresh buffer per tile, so in the common case the
+ * typed array spans its whole (non-shared) buffer at offset 0 and that
+ * buffer can be transferred directly — zero copy. When the typed array is
+ * a view into a larger buffer (offset or trailing bytes), fall back to
+ * copying just its bytes into a standalone buffer.
+ */
 function toTransferableBuffer(
   data: Uint8Array | Int8Array | Uint16Array | Int16Array | Uint32Array | Int32Array | Float32Array | Float64Array,
 ): ArrayBuffer {
+  if (
+    data.byteOffset === 0 &&
+    data.buffer.byteLength === data.byteLength &&
+    data.buffer instanceof ArrayBuffer
+  ) {
+    return data.buffer;
+  }
   const copy = new ArrayBuffer(data.byteLength);
   new Uint8Array(copy).set(
     new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
   );
   return copy;
+}
+
+/**
+ * Worker-side metadata cache, keyed by the job's `RangeFetcher` (the real
+ * worker entry uses one long-lived fetcher, so its cache persists for the
+ * worker's lifetime; test doubles behave the same per fetcher instance).
+ * A `WeakMap` keeps the cache's lifetime tied to the fetcher's.
+ */
+const metadataCacheByFetcher = new WeakMap<RangeFetcher, Map<string, TiffMetadata>>();
+
+/** Get (creating on first use) the metadata cache belonging to `rangeFetcher`. */
+function metadataCacheFor(rangeFetcher: RangeFetcher): Map<string, TiffMetadata> {
+  let cache = metadataCacheByFetcher.get(rangeFetcher);
+  if (!cache) {
+    cache = new Map();
+    metadataCacheByFetcher.set(rangeFetcher, cache);
+  }
+  return cache;
 }
 
 /**
@@ -155,18 +198,27 @@ export async function runCogWorkerJob(
   rangeFetcher: RangeFetcher,
 ): Promise<CogWorkerDecodeResponse> {
   try {
+    const metadataCache = metadataCacheFor(rangeFetcher);
     if (request.kind === 'metadata') {
       const metadata = await readCogMetadata(request.url, rangeFetcher);
+      metadataCache.set(request.url, metadata);
       return { id: request.id, ok: true, kind: request.kind, metadata };
     }
-    if (!request.metadata) {
+    // Tile jobs normally carry metadata once per URL (the client omits it
+    // afterwards); fall back to the cached copy, and refresh the cache
+    // whenever a job does carry a (possibly newer) metadata object.
+    if (request.metadata) {
+      metadataCache.set(request.url, request.metadata);
+    }
+    const metadata = request.metadata ?? metadataCache.get(request.url);
+    if (!metadata) {
       throw new Error(`COG worker ${request.kind} job ${request.id} is missing TIFF metadata.`);
     }
     if (request.kind === 'float32') {
       const tile: DecodedFloatTile = await decodeCogTileFloat32(
         request.url,
         rangeFetcher,
-        request.metadata,
+        metadata,
         request.tileX,
         request.tileY,
         request.overview,
@@ -183,7 +235,7 @@ export async function runCogWorkerJob(
     const tile: DecodedSamplesTile = await decodeCogTileSamples(
       request.url,
       rangeFetcher,
-      request.metadata,
+      metadata,
       request.tileX,
       request.tileY,
       request.overview,
@@ -227,6 +279,15 @@ export class CogWorkerDecoder {
   private readonly pending = new Map<number, PendingJob>();
   private nextId = 1;
   private disposed = false;
+  /**
+   * Metadata objects already sent to the worker, by URL. Providers reuse
+   * one parsed metadata object per COG, so after the first tile job (or a
+   * `readMetadata` call, which primes this map) later jobs omit the
+   * metadata payload instead of structured-cloning its tile-offset arrays
+   * on every post. A different metadata object for the same URL is sent
+   * again and refreshes the worker-side cache.
+   */
+  private readonly sentMetadata = new Map<string, TiffMetadata>();
   private readonly onMessage = (event: { data: unknown }): void => {
     const response = event.data as CogWorkerDecodeResponse | null;
     if (!response || typeof response.id !== 'number') return;
@@ -248,6 +309,17 @@ export class CogWorkerDecoder {
   constructor(worker: CogWorkerLike) {
     this.worker = worker;
     this.worker.addEventListener('message', this.onMessage);
+  }
+
+  /**
+   * Return the metadata to embed in a tile job for `url`: the object
+   * itself the first time this decoder sends it, `undefined` afterwards
+   * (the worker already cached that exact object).
+   */
+  private metadataToSend(url: string, metadata: TiffMetadata): TiffMetadata | undefined {
+    if (this.sentMetadata.get(url) === metadata) return undefined;
+    this.sentMetadata.set(url, metadata);
+    return metadata;
   }
 
   /** Send one job and await its response payload. */
@@ -279,7 +351,14 @@ export class CogWorkerDecoder {
     tileY: number,
     overview?: CogOverview,
   ): Promise<DecodedSamplesTile> {
-    const response = await this.send({ kind: 'samples', url, metadata, overview, tileX, tileY });
+    const response = await this.send({
+      kind: 'samples',
+      url,
+      metadata: this.metadataToSend(url, metadata),
+      overview,
+      tileX,
+      tileY,
+    });
     const buffer = response.data as ArrayBuffer;
     const bits = response.bitsPerSample ?? 8;
     const format = response.sampleFormat ?? SampleFormat.Unsigned;
@@ -324,7 +403,14 @@ export class CogWorkerDecoder {
     tileY: number,
     overview?: CogOverview,
   ): Promise<DecodedFloatTile> {
-    const response = await this.send({ kind: 'float32', url, metadata, overview, tileX, tileY });
+    const response = await this.send({
+      kind: 'float32',
+      url,
+      metadata: this.metadataToSend(url, metadata),
+      overview,
+      tileX,
+      tileY,
+    });
     return {
       width: response.width ?? 0,
       height: response.height ?? 0,
@@ -345,6 +431,9 @@ export class CogWorkerDecoder {
     if (!response.metadata) {
       throw new Error(`COG worker returned no metadata for ${url}.`);
     }
+    // Prime the send-once cache: subsequent tile jobs with this exact
+    // metadata object omit it (the worker cached its own copy above).
+    this.sentMetadata.set(url, response.metadata);
     return response.metadata;
   }
 
@@ -360,6 +449,7 @@ export class CogWorkerDecoder {
       job.reject(new Error('CogWorkerDecoder disposed while a decode was pending.'));
     }
     this.pending.clear();
+    this.sentMetadata.clear();
     this.worker.terminate?.();
   }
 }

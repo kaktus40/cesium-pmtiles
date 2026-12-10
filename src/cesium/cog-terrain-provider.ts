@@ -48,6 +48,10 @@
  *     and tile decompression to a Web Worker (`core/cog-worker.ts`);
  *     results return transferable. Without a worker everything runs on
  *     the main thread.
+ *   - Decoded internal DEM tiles are cached (promise LRU, see
+ *     `tileCacheMaxEntries`) and a Cesium tile's covering COG tiles are
+ *     decoded in parallel, so panning/zooming across neighbouring Cesium
+ *     tiles reuses already-decoded heights instead of re-fetching them.
  */
 
 import { RangeFetcher } from '../core/range-fetcher';
@@ -91,6 +95,15 @@ export interface CogTerrainProviderOptions {
    * `dispose()` terminates an internally created worker.
    */
   cogWorkerUrl?: string | URL;
+  /**
+   * Maximum number of decoded internal DEM tiles kept in the height cache
+   * (default: 96; `0` disables caching). Neighbouring Cesium tiles usually
+   * share internal COG tiles, so a warm cache turns pan/zoom requests into
+   * cache hits instead of new Range fetches + decodes. Each cached tile is
+   * a Float32 grid of the COG's internal tile size (512x512 ≈ 1 MiB), so
+   * lower this on memory-constrained clients.
+   */
+  tileCacheMaxEntries?: number;
 }
 
 /**
@@ -141,6 +154,19 @@ export class CogTerrainProvider {
 
   private readonly minimumLevel: number;
   private maximumLevel: number;
+  /** Maximum decoded-tile cache entries (`0` = disabled). */
+  private readonly tileCacheMaxEntries: number;
+  /**
+   * LRU cache of decoded internal DEM tiles, keyed by
+   * `${overviewLevel}#${tx},${ty}` (tile indices at that level). Values are
+   * promises so concurrent requests for the same tile coalesce into one
+   * decode; rejected promises evict themselves so a transient failure does
+   * not poison the tile forever.
+   */
+  private readonly _heightTileCache = new Map<
+    string,
+    Promise<{ width: number; height: number; heights: Float32Array }>
+  >();
   private _metadata: TiffMetadata | null = null;
   private _bounds: { west: number; south: number; east: number; north: number } | undefined;
 
@@ -153,6 +179,7 @@ export class CogTerrainProvider {
     this.height = options.height ?? 65;
     this.minimumLevel = options.minimumLevel ?? 0;
     this.maximumLevel = options.maximumLevel ?? 18;
+    this.tileCacheMaxEntries = Math.max(0, options.tileCacheMaxEntries ?? 96);
     this.tilingScheme = new Cesium.GeographicTilingScheme();
     this.errorEvent = new Cesium.Event();
     this.credit = options.credit ? new Cesium.Credit(options.credit) : undefined;
@@ -327,50 +354,48 @@ export class CogTerrainProvider {
     const gridH = gridMaxY - gridMinY + 1;
 
     // Stitch the covering internal COG tiles into a local height grid.
-    // Missing samples stay NaN and are handled during resampling.
+    // Missing samples stay NaN and are handled during resampling. The
+    // covering tiles decode in parallel (through the height cache, so
+    // neighbouring Cesium tiles reuse them) and stitch in a fixed order.
     const grid = new Float32Array(gridW * gridH).fill(Number.NaN);
     const noData = metadata.noDataValue;
     const firstTileCol = Math.floor(gridMinX / effTileW);
     const lastTileCol = Math.floor(gridMaxX / effTileW);
     const firstTileRow = Math.floor(gridMinY / effTileL);
     const lastTileRow = Math.floor(gridMaxY / effTileL);
+    const tileCoords: Array<{ tx: number; ty: number }> = [];
     for (let ty = firstTileRow; ty <= lastTileRow; ty++) {
       for (let tx = firstTileCol; tx <= lastTileCol; tx++) {
+        tileCoords.push({ tx, ty });
+      }
+    }
+    const decodedTiles = await Promise.all(
+      tileCoords.map(async ({ tx, ty }) => {
         try {
-          const decoded = this.workerDecoder
-            ? await this.workerDecoder.decodeFloat32(
-                this.url,
-                metadata,
-                tx * effTileW,
-                ty * effTileL,
-                overview,
-              )
-            : await decodeCogTileFloat32(
-                this.url,
-                this.rangeFetcher,
-                metadata,
-                tx * effTileW,
-                ty * effTileL,
-                overview,
-              );
-          const tileOriginX = tx * effTileW;
-          const tileOriginY = ty * effTileL;
-          for (let row = 0; row < decoded.height; row++) {
-            const imgY = tileOriginY + row;
-            if (imgY < gridMinY || imgY > gridMaxY || imgY >= effHeight) continue;
-            for (let col = 0; col < decoded.width; col++) {
-              const imgX = tileOriginX + col;
-              if (imgX < gridMinX || imgX > gridMaxX || imgX >= effWidth) continue;
-              const value = decoded.heights[row * decoded.width + col] ?? Number.NaN;
-              grid[(imgY - gridMinY) * gridW + (imgX - gridMinX)] =
-                value === noData ? Number.NaN : value;
-            }
-          }
+          const decoded = await this.decodeHeightTile(tx, ty, overview, effTileW, effTileL);
+          return { tx, ty, decoded };
         } catch (err) {
           console.warn(
             `CogTerrainProvider: failed to decode COG tile (${tx},${ty}):`,
             err,
           );
+          return { tx, ty, decoded: null };
+        }
+      }),
+    );
+    for (const { tx, ty, decoded } of decodedTiles) {
+      if (!decoded) continue;
+      const tileOriginX = tx * effTileW;
+      const tileOriginY = ty * effTileL;
+      for (let row = 0; row < decoded.height; row++) {
+        const imgY = tileOriginY + row;
+        if (imgY < gridMinY || imgY > gridMaxY || imgY >= effHeight) continue;
+        for (let col = 0; col < decoded.width; col++) {
+          const imgX = tileOriginX + col;
+          if (imgX < gridMinX || imgX > gridMaxX || imgX >= effWidth) continue;
+          const value = decoded.heights[row * decoded.width + col] ?? Number.NaN;
+          grid[(imgY - gridMinY) * gridW + (imgX - gridMinX)] =
+            value === noData ? Number.NaN : value;
         }
       }
     }
@@ -425,12 +450,78 @@ export class CogTerrainProvider {
   }
 
   /**
+   * Decode (or fetch from the height cache) the internal COG tile at tile
+   * indices `(tx, ty)` of the chosen overview level. Cache hits refresh
+   * recency (true LRU); a rejected decode evicts itself so the next
+   * request retries instead of replaying the failure.
+   *
+   * @param overview — resolved overview level (undefined = full resolution).
+   * @returns the decoded tile's dimensions and Float32 heights.
+   */
+  private decodeHeightTile(
+    tx: number,
+    ty: number,
+    overview: ReturnType<typeof selectOverview>,
+    effTileW: number,
+    effTileL: number,
+  ): Promise<{ width: number; height: number; heights: Float32Array }> {
+    const metadata = this._metadata;
+    if (!metadata) {
+      return Promise.reject(new Error('CogTerrainProvider: metadata not initialized.'));
+    }
+    const key = `${overview?.level ?? 0}#${tx},${ty}`;
+    if (this.tileCacheMaxEntries > 0) {
+      const cached = this._heightTileCache.get(key);
+      if (cached) {
+        // Refresh recency: re-insert at the Map's tail (most-recent end).
+        this._heightTileCache.delete(key);
+        this._heightTileCache.set(key, cached);
+        return cached;
+      }
+    }
+    const promise = (async () => {
+      const decoded = this.workerDecoder
+        ? await this.workerDecoder.decodeFloat32(
+            this.url,
+            metadata,
+            tx * effTileW,
+            ty * effTileL,
+            overview,
+          )
+        : await decodeCogTileFloat32(
+            this.url,
+            this.rangeFetcher,
+            metadata,
+            tx * effTileW,
+            ty * effTileL,
+            overview,
+          );
+      return { width: decoded.width, height: decoded.height, heights: decoded.heights };
+    })();
+    if (this.tileCacheMaxEntries > 0) {
+      // Evict on failure (a later request must retry, not replay), and
+      // bound the cache by evicting least-recently-used entries.
+      promise.catch(() => {
+        if (this._heightTileCache.get(key) === promise) this._heightTileCache.delete(key);
+      });
+      this._heightTileCache.set(key, promise);
+      while (this._heightTileCache.size > this.tileCacheMaxEntries) {
+        const oldest = this._heightTileCache.keys().next().value;
+        if (oldest === undefined || oldest === key) break;
+        this._heightTileCache.delete(oldest);
+      }
+    }
+    return promise;
+  }
+
+  /**
    * Terminate the internally created decode worker (`cogWorkerUrl` mode).
    * A caller-supplied `cogWorkerDecoder` is left running — its lifecycle
    * belongs to the caller (e.g. one decoder shared by imagery + terrain).
    * Safe to call when no worker is configured.
    */
   dispose(): void {
+    this._heightTileCache.clear();
     if (this._ownsWorkerDecoder) {
       this.workerDecoder?.dispose();
     }

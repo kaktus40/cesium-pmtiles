@@ -6,6 +6,20 @@
  * directories to resolve Hilbert `tile_id`s to byte ranges, and returns
  * tile payloads plus gzip-aware decompression. Sharding and Cesium
  * adaptation live in `sharded-source.ts` / `src/cesium/*`.
+ *
+ * Performance invariants:
+ *   - Header + root directory are coalesced into one initial 16 KiB Range
+ *     read and cached; JSON metadata is cached after first parse.
+ *   - Leaf directories are cached as **promises** in an LRU, so concurrent
+ *     tile requests needing the same uncached leaf share one Range fetch
+ *     instead of duplicating it.
+ *   - Raw tile payloads are cached as promises in a bounded LRU
+ *     (`tileCacheSize`, default 128): repeated `getTile` calls for the
+ *     same tile skip the Range fetch entirely. The cached `ArrayBuffer`
+ *     is shared between callers and MUST be treated as read-only (all
+ *     in-tree callers only read it: `Blob`/`Response` copy on wrap,
+ *     decoders read via views). Rejected fetches and absent tiles are
+ *     evicted so failures are never replayed from cache.
  */
 import { decompressBlock, isGzipBytes } from './gzip';
 import { PreconditionFailedError, RangeFetcher } from './range-fetcher';
@@ -23,6 +37,7 @@ import { VarintReader } from './varint';
 const HEADER_SIZE = 127;
 const INITIAL_RANGE_BYTES = 16384n; // 16 KiB
 const DEFAULT_LEAF_CACHE_SIZE = 256;
+const DEFAULT_TILE_CACHE_SIZE = 128;
 
 /**
  * Parse the fixed 127-byte PMTiles v3 header from `buffer`.
@@ -187,16 +202,23 @@ class LruCache<K, V> {
   clear(): void {
     this.map.clear();
   }
+
+  /** Remove `key` if present (used to evict failed/absent promise entries). */
+  delete(key: K): void {
+    this.map.delete(key);
+  }
 }
 
 /**
  * Options for `PMTilesArchive`: an optional shared `RangeFetcher`,
  * `leafCacheSize` (decoded leaf directories kept in memory, default 256),
- * and an optional gzip fallback decompressor.
+ * `tileCacheSize` (raw tile payloads kept in memory, default 128; `0`
+ * disables), and an optional gzip fallback decompressor.
  */
 export interface PMTilesArchiveOptions {
   fetcher?: RangeFetcher;
   leafCacheSize?: number;
+  tileCacheSize?: number;
   decompressGzip?: DecompressFn;
 }
 
@@ -206,7 +228,15 @@ export interface PMTilesArchiveOptions {
  */
 export class PMTilesArchive {
   private readonly fetcher: RangeFetcher;
-  private readonly leafCache: LruCache<string, DirEntry[]>;
+  /**
+   * Leaf directories cached as promises: concurrent tile requests hitting
+   * the same uncached leaf coalesce onto one Range fetch + decode.
+   * Values resolve to `null` only when the leaf range cannot be read.
+   */
+  private readonly leafCache: LruCache<string, Promise<DirEntry[] | null>>;
+  /** Raw tile payloads cached as promises (`tileCacheSize` entries max). */
+  private readonly tileCache: LruCache<string, Promise<TileResponse | null>>;
+  private readonly tileCacheSize: number;
   private readonly decompressFallback?: DecompressFn;
 
   private header: PMTilesHeader | null = null;
@@ -228,6 +258,8 @@ export class PMTilesArchive {
   ) {
     this.fetcher = options.fetcher ?? new RangeFetcher();
     this.leafCache = new LruCache(options.leafCacheSize ?? DEFAULT_LEAF_CACHE_SIZE);
+    this.tileCacheSize = Math.max(0, options.tileCacheSize ?? DEFAULT_TILE_CACHE_SIZE);
+    this.tileCache = new LruCache(this.tileCacheSize);
     this.decompressFallback = options.decompressGzip;
   }
 
@@ -258,6 +290,7 @@ export class PMTilesArchive {
     this.metadataCache = undefined;
     this.initPromise = null;
     this.leafCache.clear();
+    this.tileCache.clear();
   }
 
   async getHeader(): Promise<PMTilesHeader> {
@@ -315,48 +348,78 @@ export class PMTilesArchive {
     this.stats.tileRequests++;
     return this.withPreconditionRetry(async () => {
       await this.ensureInitialized();
-      const header = this.header!;
-      let entries = this.rootEntries!;
-      let depth = 0;
+      if (this.tileCacheSize <= 0) {
+        return this.resolveTile(tileId);
+      }
+      const key = tileId.toString();
+      const cached = this.tileCache.get(key);
+      if (cached) return cached;
+      const promise = this.resolveTile(tileId);
+      this.tileCache.set(key, promise);
+      // Never replay failures or absences from cache: evict this entry
+      // when the fetch rejects or resolves to "no such tile".
+      promise.then(
+        (res) => {
+          if (res === null && this.tileCache.get(key) === promise) this.tileCache.delete(key);
+        },
+        () => {
+          if (this.tileCache.get(key) === promise) this.tileCache.delete(key);
+        },
+      );
+      return promise;
+    });
+  }
 
-      while (depth < 4) {
-        const entry = findDirEntry(entries, tileId);
-        if (!entry) {
+  /**
+   * Resolve one tile by walking root → leaf directories and fetching its
+   * payload range. Assumes `ensureInitialized()` has completed. Leaf
+   * directories go through the promise LRU so concurrent walks needing
+   * the same leaf share a single Range fetch.
+   */
+  private async resolveTile(tileId: bigint): Promise<TileResponse | null> {
+    const header = this.header!;
+    let entries = this.rootEntries!;
+    let depth = 0;
+
+    while (depth < 4) {
+      const entry = findDirEntry(entries, tileId);
+      if (!entry) {
+        return null;
+      }
+
+      if (entry.runLength > 0) {
+        if (tileId >= entry.tileId + BigInt(entry.runLength)) {
           return null;
         }
 
-        if (entry.runLength > 0) {
-          if (tileId >= entry.tileId + BigInt(entry.runLength)) {
-            return null;
-          }
-
-          const start = header.tileDataOffset + entry.offset;
-          const end = start + BigInt(entry.length) - 1n;
-          const res = await this.trackedFetchRange(start, end, header.etag);
-          if (!res) {
-            return null;
-          }
-
-          return {
-            data: res.data,
-            tileType: header.tileType,
-            tileCompression: header.tileCompression,
-            isGzipped:
-              header.tileCompression === Compression.Gzip || isGzipBytes(res.data),
-            etag: res.etag ?? header.etag,
-          };
+        const start = header.tileDataOffset + entry.offset;
+        const end = start + BigInt(entry.length) - 1n;
+        const res = await this.trackedFetchRange(start, end, header.etag);
+        if (!res) {
+          return null;
         }
 
-        // Leaf directory lookup
-        const leafStart = header.leafDirsOffset + entry.offset;
-        const leafEnd = leafStart + BigInt(entry.length) - 1n;
-        const leafKey = `${leafStart.toString()}-${entry.length}`;
+        return {
+          data: res.data,
+          tileType: header.tileType,
+          tileCompression: header.tileCompression,
+          isGzipped:
+            header.tileCompression === Compression.Gzip || isGzipBytes(res.data),
+          etag: res.etag ?? header.etag,
+        };
+      }
 
-        let leafEntries = this.leafCache.get(leafKey);
-        if (leafEntries) {
-          this.stats.leafCacheHits++;
-        } else {
-          this.stats.leafCacheMisses++;
+      // Leaf directory lookup (promise-cached: concurrent misses coalesce).
+      const leafStart = header.leafDirsOffset + entry.offset;
+      const leafEnd = leafStart + BigInt(entry.length) - 1n;
+      const leafKey = `${leafStart.toString()}-${entry.length}`;
+
+      let leafPromise = this.leafCache.get(leafKey);
+      if (leafPromise) {
+        this.stats.leafCacheHits++;
+      } else {
+        this.stats.leafCacheMisses++;
+        leafPromise = (async (): Promise<DirEntry[] | null> => {
           const leafRes = await this.trackedFetchRange(leafStart, leafEnd, header.etag);
           if (!leafRes) {
             return null;
@@ -366,16 +429,32 @@ export class PMTilesArchive {
             header.internalCompression,
             this.decompressFallback,
           );
-          leafEntries = deserializeDirectory(decompressed);
-          this.leafCache.set(leafKey, leafEntries);
-        }
-
-        entries = leafEntries;
-        depth++;
+          return deserializeDirectory(decompressed);
+        })();
+        this.leafCache.set(leafKey, leafPromise);
+        // Evict failed/unreadable leaves so later requests retry.
+        leafPromise.then(
+          (res) => {
+            if (res === null && this.leafCache.get(leafKey) === leafPromise) {
+              this.leafCache.delete(leafKey);
+            }
+          },
+          () => {
+            if (this.leafCache.get(leafKey) === leafPromise) this.leafCache.delete(leafKey);
+          },
+        );
       }
 
-      throw new Error(`PMTiles directory depth exceeded maximum (4) for tileId=${tileId}`);
-    });
+      const leafEntries = await leafPromise;
+      if (!leafEntries) {
+        return null;
+      }
+
+      entries = leafEntries;
+      depth++;
+    }
+
+    throw new Error(`PMTiles directory depth exceeded maximum (4) for tileId=${tileId}`);
   }
 
   private async ensureInitialized(): Promise<void> {
