@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<!--
+  Phase 3 page — Web Worker COG decoding, single-page host: the Cesium
+  viewer (viewer.html) is embedded below and each Phase 3 sub-case is
+  switched with the tabs in this same page. Phase 3 re-runs Phase 2's
+  COGs with metadata parsing + tile decompression offloaded to a Web
+  Worker (dist/cog-worker.js) so the main thread never freezes on
+  decompression; only per-pixel resampling/composition stays in the
+  page. Each tab explains what moves into the worker for that dataset
+  and what to observe compared with its Phase 2 counterpart (cog.html).
+  Deep links: phase3.html#synthetic-worker, #sentinel-bands-worker,
+  #jpeg-worker, #webp-worker.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Phase 3 — Web Worker COG decoding — cesium-pmtiles</title>
+  <style>
+    html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; background: #111; color: #eee; }
+    body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+    header { padding: 10px 14px; background: #1b1b1f; border-bottom: 1px solid #333; flex: none; max-height: 52vh; overflow-y: auto; }
+    h1 { font-size: 16px; margin: 0; font-weight: 600; }
+    h2 { font-size: 13px; margin: 12px 0 6px; font-weight: 600; color: #9db8dd; }
+    p.intro { margin: 6px 0 0; font-size: 13px; color: #c9d1d9; max-width: 920px; line-height: 1.55; }
+    .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .tab {
+      color: #cfe3ff; border: 1px solid #3a4a63; padding: 6px 12px; border-radius: 999px;
+      font-size: 13px; background: #16202e; cursor: pointer; font-family: inherit;
+    }
+    .tab:hover { background: #1f2f47; }
+    .tab[aria-pressed="true"] { background: #2f6fed; border-color: #2f6fed; color: #fff; }
+    .page-link { color: #9db8dd; font-size: 13px; }
+    .info { margin-top: 10px; max-width: 920px; }
+    .info h3 { margin: 0 0 4px; font-size: 13.5px; color: #cfe3ff; }
+    .info p { margin: 0 0 6px; font-size: 12.5px; color: #c9d1d9; line-height: 1.55; }
+    .info ul, .info ol { margin: 0 0 6px; padding-left: 18px; font-size: 12.5px; color: #aeb8c4; line-height: 1.55; }
+    .info .direct { font-size: 12px; color: #9aa3ad; }
+    .info .direct a { color: #9db8dd; }
+    .info code { color: #9db8dd; }
+    iframe#viewerFrame { flex: 1; width: 100%; min-height: 280px; border: 0; background: #000; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="row">
+      <h1 style="margin-right:auto">Phase 3 — Web Worker decoding</h1>
+      <a class="page-link" href="paris.html">Phase 1 · Paris PMTiles</a>
+      <a class="page-link" href="cog.html">← Phase 2 · COG (main thread)</a>
+      <a class="page-link" href="index.html">Demo index</a>
+    </div>
+    <p class="intro">
+      Phase 3 is <strong>not new datasets</strong>: it re-runs the Phase 2 COGs with the
+      heavy work moved off the main thread. TIFF metadata parsing and internal tile
+      decompression (Deflate/LZW, and JPEG/WebP via the browser decoder) run in a Web
+      Worker built as <code>dist/cog-worker.js</code>; the page only resamples pixels
+      into Cesium tiles. Result on screen is identical — what changes is responsiveness
+      while tiles stream (compare the tabs here with their Phase 2 counterparts, and
+      watch DevTools → Performance/Network).
+    </p>
+
+    <h2>How the worker path works</h2>
+    <div class="info" style="margin-top:4px">
+      <ol>
+        <li>The provider sends <em>jobs</em> (metadata / samples / float32 heights) to the worker — never bulk pixel data.</li>
+        <li>The worker fetches tile Ranges itself (same origin / same CORS bucket as Phase 2 — no proxy, no bytes round-tripping through the page), decompresses, and posts back a transferable <code>ArrayBuffer</code> (zero-copy handback).</li>
+        <li>COG metadata is sent <strong>once per URL</strong>: the worker caches it and later jobs omit it (a newer metadata object refreshes the cache). Failures reject only their own job.</li>
+        <li>Limits to know: the worker script must be reachable same-origin (<code>dist/cog-worker.js</code>); JPEG/WebP tiles need <code>createImageBitmap</code> <em>in the worker</em> (modern browsers have it; otherwise an explicit error names the unsupported codec); ZSTD tiles only work where the browser offers <code>DecompressionStream('zstd')</code> in workers.</li>
+      </ol>
+    </div>
+
+    <h2>Sub-cases — switch here, stay on this page</h2>
+    <div class="row" id="presetTabs" role="group" aria-label="Phase 3 worker sub-case"></div>
+
+    <div class="info" aria-live="polite">
+      <h3 id="presetTitle"></h3>
+      <p id="presetSummary"></p>
+      <ul id="presetPoints"></ul>
+      <p class="direct">Direct viewer link (bookmarks / advanced params): <a id="presetDirect" href="viewer.html"></a></p>
+    </div>
+  </header>
+
+  <iframe id="viewerFrame" title="Cesium viewer — Web Worker COG decoding (Phase 3)" src="about:blank"></iframe>
+  <noscript><p style="padding:12px">This page embeds the Cesium viewer and needs JavaScript. Direct link: <a href="viewer.html">viewer.html</a></p></noscript>
+
+  <script>
+    const S2 = 'https://sentinel-cogs.s3.us-west-2.amazonaws.com/sentinel-s2-l2a-cogs/31/U/DP/2024/8/S2B_31UDP_20240805_0_L2A';
+    const qs = (obj) => new URLSearchParams(obj).toString();
+
+    // Same datasets as Phase 2 (cog.html) plus worker=1: `params` are the
+    // viewer.html query parameters, `worker=1` is the only difference.
+    const PRESETS = {
+      'synthetic-worker': {
+        label: 'Synthetic COGs via Web Worker',
+        params: qs({
+          cog: 'cog/test_imagery.cog.tif', cogTerrain: 'cog/test_terrain.cog.tif', worker: '1',
+        }),
+        summary: 'Phase 2’s ground-truth pair (gradient imagery + sine terrain) with every decode job offloaded — the fastest A/B check.',
+        points: [
+          'What moves: imagery tile decompression (samples jobs) and DEM height decoding (float32 jobs), plus both metadata parses.',
+          'What to observe: identical picture and status bar (“tile decoding: Web Worker”), but pan/zoom stays smooth while tiles decompress; DevTools → Network still shows 206 Ranges on /cog/*.tif — now issued by the worker.',
+          'Counterpart: cog.html#synthetic (main thread). Any visual difference is a bug; any responsiveness difference is the point.'
+        ]
+      },
+      'sentinel-bands-worker': {
+        label: 'Sentinel-2 bands via Web Worker',
+        params: qs({
+          cogRed: `${S2}/B04.tif`, cogGreen: `${S2}/B03.tif`, cogBlue: `${S2}/B02.tif`, cogStretch: '3000', worker: '1',
+        }),
+        summary: 'The three-band UTM composition with all fetches and decompression inside the worker.',
+        points: [
+          'What moves: three metadata parses + three bands × tile decompression. The worker issues the Range requests to the Sentinel-2 bucket itself (CORS applies to the worker exactly as to the page — still no proxy).',
+          'Subtlety — no pixel round-trips: only finished sample tiles are transferred back (transferable buffers); the expensive per-pixel reprojection/stretch still happens in the page, which is cheap arithmetic compared with decompression.',
+          'Counterpart: cog.html#sentinel-bands. Same stretch (3000), same UTM reprojection — compare scrolling smoothness while tiles stream in.'
+        ]
+      },
+      'jpeg-worker': {
+        label: 'JPEG-in-TIFF via Web Worker',
+        params: qs({ cog: 'cog/test_jpeg.tif', worker: '1' }),
+        summary: 'JPEG-in-TIFF tiles decoded by the browser JPEG decoder inside the worker.',
+        points: [
+          'What moves: the tag-347 table splicing and the browser image decode (createImageBitmap + OffscreenCanvas) — work that would otherwise block the main thread per tile.',
+          'Subtlety — workers have no DOM: image-backed codecs (JPEG/WebP) rely on createImageBitmap being available in the worker (true in modern Chromium/Firefox/Safari; where it is not, decoding fails explicitly instead of silently).',
+          'Counterpart: cog.html#jpeg. Lossy Q95 artefacts are identical in both — compare tab responsiveness, not pixels.'
+        ]
+      },
+      'webp-worker': {
+        label: 'WebP-in-TIFF via Web Worker',
+        params: qs({ cog: 'cog/test_webp.tif', worker: '1' }),
+        summary: 'Lossless WebP-in-TIFF tiles decoded in the worker (64×64 over lon/lat 0..64°).',
+        points: [
+          'What moves: WebP bitstream decoding of every internal tile, off the main thread; results transfer back as sample buffers.',
+          'Subtlety — same exact-boundary extent as Phase 2 (0° edges): the provider’s ~1e-7° rectangle inset protects rendering in both modes (Developer Guide).',
+          'Counterpart: cog.html#webp. Identical lossless pixels; the worker only changes where CPU time is spent.'
+        ]
+      }
+    };
+
+    const tabsEl = document.getElementById('presetTabs');
+    const frameEl = document.getElementById('viewerFrame');
+    const titleEl = document.getElementById('presetTitle');
+    const summaryEl = document.getElementById('presetSummary');
+    const pointsEl = document.getElementById('presetPoints');
+    const directEl = document.getElementById('presetDirect');
+    const buttons = new Map();
+
+    for (const [id, preset] of Object.entries(PRESETS)) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tab';
+      btn.textContent = preset.label;
+      btn.setAttribute('aria-pressed', 'false');
+      btn.addEventListener('click', () => selectPreset(id));
+      tabsEl.appendChild(btn);
+      buttons.set(id, btn);
+    }
+
+    function selectPreset(id) {
+      const preset = PRESETS[id] || PRESETS['synthetic-worker'];
+      for (const [btnId, btn] of buttons) {
+        btn.setAttribute('aria-pressed', btnId === id ? 'true' : 'false');
+      }
+      titleEl.textContent = preset.label;
+      summaryEl.textContent = preset.summary;
+      pointsEl.textContent = '';
+      for (const point of preset.points) {
+        const li = document.createElement('li');
+        li.textContent = point;
+        pointsEl.appendChild(li);
+      }
+      const viewerUrl = `viewer.html?${preset.params}`;
+      directEl.href = viewerUrl;
+      directEl.textContent = viewerUrl;
+      if (frameEl.getAttribute('src') !== viewerUrl) {
+        frameEl.src = viewerUrl;
+      }
+      history.replaceState(null, '', `#${id}`);
+    }
+
+    const initial = new URLSearchParams(location.search).get('preset') || location.hash.slice(1);
+    selectPreset(PRESETS[initial] ? initial : 'synthetic-worker');
+  </script>
+</body>
+</html>

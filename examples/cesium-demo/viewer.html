@@ -142,6 +142,7 @@
         <a href="index.html">Demo index</a>
         <a href="paris.html">Phase 1 · Paris PMTiles</a>
         <a href="cog.html">Phase 2 · COG streaming</a>
+        <a href="phase3.html">Phase 3 · Web Worker</a>
       </div>
       <div id="controls" hidden>
         <button id="buildingsToggle" type="button" aria-pressed="true">Buildings: ON</button>
@@ -240,10 +241,11 @@
       const cogWorkerDecoder = cogWorkerEnabled
         ? createCogWorkerDecoder(new URL('./dist/cog-worker.js', window.location.href))
         : undefined;
-      // HUD phase badge: the same viewer serves both phases — Phase 1
-      // (Paris PMTiles, the default) and Phase 2 (COG streaming, selected by
-      // any `?cog*=` parameter). Colour the badge by phase so the current
-      // mode is obvious before Cesium has even loaded.
+      // HUD phase badge: the same viewer serves all phases — Phase 1
+      // (Paris PMTiles, the default), Phase 2 (COG streaming, selected by
+      // any `?cog*=` parameter) and Phase 3 (`?worker=1` on top of Phase 2).
+      // Colour the badge by phase so the current mode is obvious before
+      // Cesium has even loaded.
       const phaseBadgeEl = document.getElementById('phaseBadge');
       const isCogMode = Boolean(cogUrl || cogTerrainUrl || cogBandsMode);
       const isPhase3 = isCogMode && cogWorkerEnabled;
@@ -725,14 +727,27 @@
           if (cogTerrainUrl.includes('test_terrain') && 'verticalExaggeration' in viewer.scene) {
             viewer.scene.verticalExaggeration = 8;
           }
+          // Terrain-only view (no imagery COG): Cesium paints a globe with
+          // no imagery layers in its flat default `baseColor` — dark blue
+          // (0, 0, 0.5) — with no hillshade tint, so even correctly loaded
+          // relief reads as an empty blue hemisphere. Switch to a neutral
+          // land colour (and drop the water-effect sheen) so the view at
+          // least reads as terrain; the relief itself is then visible only
+          // at the patch silhouette — drape imagery for shaded relief.
+          if (!cogUrl && !cogBandsMode) {
+            viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString('#9aa578');
+            viewer.scene.globe.showWaterEffect = false;
+          }
 
           // Frame the COG extent so the dataset is visible immediately.
+          let cogTerrainBounds = null;
           try {
             const cogMeta = await readCogMetadata(
               cogTerrainProviderUrl,
               cogTerrainProvider.rangeFetcher,
             );
             const cogBounds = getCogBounds(cogMeta);
+            cogTerrainBounds = cogBounds;
             if (cogBounds) {
               const centerLon = (cogBounds.west + cogBounds.east) / 2;
               const centerLat = (cogBounds.south + cogBounds.north) / 2;
@@ -750,15 +765,34 @@
           } catch (frameErr) {
             console.warn('COG terrain: could not frame camera on COG extent:', frameErr);
           }
-          statusEl.textContent = cogTerrainUrl.includes('test_terrain')
-            ? 'COG test mode: synthetic gradient imagery on sine-wave terrain ×8 exaggeration ' +
+          // Status text must match what is actually on screen: the gradient
+          // wording is only true when an imagery COG is draped, and a
+          // terrain-only view has no imagery colours at all (flat neutral
+          // terrain colour; blue globe outside an imagery-draped patch).
+          const boundsText = cogTerrainBounds
+            ? `lon ${cogTerrainBounds.west.toFixed(2)}..${cogTerrainBounds.east.toFixed(2)} / ` +
+              `lat ${cogTerrainBounds.south.toFixed(2)}..${cogTerrainBounds.north.toFixed(2)}`
+            : 'COG extent unknown';
+          if (cogTerrainUrl.includes('test_terrain') && (cogUrl || cogBandsMode)) {
+            statusEl.textContent =
+              'COG test mode: synthetic gradient imagery on sine-wave terrain ×8 exaggeration ' +
               '(California, lon -122.60..-120.55 / lat 35.85..37.90). ' +
               'Gradient: black NW corner → red east edge, green south edge, blue diagonal bands. ' +
-              'Verify streaming in DevTools → Network (206 responses on /cog/*.tif).'
-            : 'COG mode: real DEM streamed via HTTP Range from a public COG ' +
+              'Verify streaming in DevTools → Network (206 responses on /cog/*.tif).';
+          } else if (cogTerrainUrl.includes('test_terrain')) {
+            statusEl.textContent =
+              `COG terrain mode: synthetic sine-wave DEM streamed as a heightmap (${boundsText}), ` +
+              '×8 vertical exaggeration. No imagery layer in this view: Cesium paints imagery-less ' +
+              'terrain in one flat colour (heights ARE loaded — orbit low to see the relief at the ' +
+              'patch silhouette). Add ?cog=cog/test_imagery.cog.tif to drape the matching gradient ' +
+              'and read the shaded relief.';
+          } else {
+            statusEl.textContent =
+              'COG mode: real DEM streamed via HTTP Range from a public COG ' +
               '(DevTools → Network shows 206 responses on the proxied file). ' +
               (cogLegendText ||
                 'Add ?cog=<imagery COG URL> to drape imagery on this terrain.');
+          }
           statusEl.textContent +=
             ` Terrain: heightmap; tile decoding: ${cogWorkerEnabled ? 'Web Worker' : 'main thread'}.`;
         }

@@ -1,16 +1,18 @@
 <!DOCTYPE html>
 <!--
-  Demo index page: the entry point presenting the two demo phases shipped in
-  this directory and linking to them in reading order:
-    - Phase 1 (`paris.html`): the original Paris PMTiles demo (Phase 1) —
-      the bundled offline dataset (terrain, ortho imagery, 3D buildings)
-      streamed by Range from PMTiles archives.
-    - Phase 2 (`cog.html`): the COG streaming gallery (Phase 2) — Cloud
-      Optimized GeoTIFF imagery and Float32 terrain streamed by Range.
-  The Cesium viewer itself is shared by both phases and lives in
-  `viewer.html`; the phase pages link directly to it, full page, via query
-  parameters. Keep this page free of Cesium/JS-framework loads: it must
-  render instantly and work even when the viewer bundle is still loading.
+  Demo index page: the entry point presenting the three demo phases shipped
+  in this directory and linking to them in reading order:
+    - Phase 1 (`paris.html`): the original Paris PMTiles demo — the bundled
+      offline dataset (terrain, ortho imagery, 3D buildings) streamed by
+      Range from PMTiles archives; Mode A/B switchable in-page.
+    - Phase 2 (`cog.html`): the COG streaming gallery — Cloud Optimized
+      GeoTIFF imagery and numeric terrain streamed by Range, sub-cases
+      switchable in-page, each with its subtlety explained.
+    - Phase 3 (`phase3.html`): the same COGs decoded in a Web Worker.
+  The Cesium viewer itself is shared by all phases and lives in
+  `viewer.html`; the phase pages embed it and switch its query parameters
+  via their tabs. Keep this page free of Cesium/JS-framework loads: it
+  must render instantly and work even when the viewer bundle is loading.
 -->
 <html lang="en">
 <head>
@@ -35,7 +37,7 @@
   </script>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>cesium-pmtiles demo — Phase 1 Paris PMTiles · Phase 2 COG</title>
+  <title>cesium-pmtiles demo — Phase 1 Paris PMTiles · Phase 2 COG · Phase 3 Web Worker</title>
   <style>
     body {
       margin: 0; min-height: 100vh; font-family: system-ui, sans-serif;
@@ -67,6 +69,7 @@
       color: #0b1220; background: #7dd3fc; border-radius: 999px; padding: 2px 10px; margin-bottom: 10px;
     }
     .badge.phase2 { background: #a7f3d0; }
+    .badge.phase3 { background: #f0abfc; }
     .badge.advanced { background: #cbd5e1; }
     .card h2 { font-size: 17px; margin: 0 0 8px; color: #7dd3fc; }
     .card p { font-size: 13.5px; line-height: 1.55; margin: 0 0 10px; color: #cbd5e1; }
@@ -80,14 +83,17 @@
   <nav>
     <a href="#phase1">Phase 1 · Paris PMTiles</a>
     <a href="#phase2">Phase 2 · COG streaming</a>
+    <a href="#phase3">Phase 3 · Web Worker</a>
     <a href="#viewer">Viewer (advanced)</a>
   </nav>
   <h1>cesium-pmtiles demos</h1>
   <p class="subtitle">
-    Zero-backend CesiumJS streaming over plain HTTP Range requests, in two
+    Zero-backend CesiumJS streaming over plain HTTP Range requests, in three
     phases. Start with Phase 1 (the original Paris PMTiles demo), then
-    Phase 2 (Cloud Optimized GeoTIFF streaming). Both phases share the same
-    full-page viewer; only the dataset parameters differ.
+    Phase 2 (Cloud Optimized GeoTIFF streaming), then Phase 3 (the same COGs
+    decoded in a Web Worker). Each phase is a single page: switch sub-cases
+    with its tabs and stay in the page. All phases share the same viewer;
+    only the dataset parameters differ.
   </p>
   <div class="cards">
     <a class="card" id="phase1" href="paris.html">
@@ -97,8 +103,9 @@
         The bundled offline Paris dataset (<code>examples/pmtiles_demo/</code>):
         1 m terrain, 15 cm ortho imagery and 3D buildings, streamed by Range
         from PMTiles archives — via the Service Worker (Mode A) or the direct
-        providers (Mode B). Everything on this page is PMTiles; there are no
-        COGs in Phase 1.
+        providers (Mode B), switchable by tabs on the page itself. Buildings
+        appearance (drape/solid/off) is switched live inside the viewer.
+        Everything here is PMTiles; there are no COGs in Phase 1.
       </p>
       <div class="open">Open the Phase 1 page →</div>
       <div class="url">/paris.html</div>
@@ -109,17 +116,33 @@
       <p>
         Cloud Optimized GeoTIFFs streamed by Range, fetched directly by the
         browser (no proxy): Sentinel-2 imagery (UTM, composed live from the
-        B04/B03/B02 uint16 bands or the single-file TCI) and the bundled
-        synthetic fixtures. Imagery and Float32 terrain only — COG mode has
-        no 3D buildings. (The Sentinel-2 tile covers Paris geographically;
-        it is still a COG, not Phase 1.)
+        B04/B03/B02 uint16 bands or the single-file TCI), synthetic fixtures,
+        JPEG/WebP-in-TIFF and integer/float DEMs — all switchable by tabs on
+        the page itself, each tab explaining that sub-case's subtlety.
+        Imagery and numeric terrain only — COG mode has no 3D buildings.
+        (The Sentinel-2 tile covers Paris geographically; it is still a
+        COG, not Phase 1.)
       </p>
       <div class="open">Open the Phase 2 page →</div>
       <div class="url">/cog.html</div>
     </a>
+    <a class="card" id="phase3" href="phase3.html">
+      <span class="badge phase3">PHASE 3</span>
+      <h2>Web Worker COG decoding</h2>
+      <p>
+        The Phase 2 COGs again (synthetic pair, Sentinel-2 bands, JPEG/WebP),
+        but with TIFF metadata and tile decompression running in a Web Worker
+        (<code>dist/cog-worker.js</code>) instead of the main thread — same
+        picture, no UI freezes while tiles stream. Tabs on the page explain
+        what each sub-case moves into the worker and its limits
+        (<code>createImageBitmap</code> in workers, ZSTD availability).
+      </p>
+      <div class="open">Open the Phase 3 page →</div>
+      <div class="url">/phase3.html</div>
+    </a>
     <a class="card advanced" id="viewer" href="viewer.html">
       <span class="badge advanced">ADVANCED</span>
-      <h2>Cesium viewer (shared by both phases)</h2>
+      <h2>Cesium viewer (shared by all phases)</h2>
       <p>
         One full-page viewer: with no parameters it is the Phase 1 Paris
         PMTiles demo. Phase 1 parameters:
@@ -127,8 +150,9 @@
         <code>?buildingsMode=drape|solid|off</code>, <code>?sw=off</code> (force
         direct providers). Phase 2 parameters: <code>?cog=</code>,
         <code>?cogTerrain=</code>, <code>?cogRed/&amp;cogGreen/&amp;cogBlue/</code>,
-        <code>?cogStretch=</code> — see the User Guide §6. The viewer HUD shows
-        which phase the current parameters select.
+        <code>?cogStretch=</code>; add <code>?worker=1</code> for Phase 3 Web
+        Worker decoding — see the User Guide §6. The viewer HUD shows which
+        phase the current parameters select.
       </p>
       <div class="open">Open the viewer →</div>
       <div class="url">/viewer.html</div>

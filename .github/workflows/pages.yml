@@ -37,12 +37,27 @@ jobs:
           cp examples/cesium-demo/viewer.html _site/viewer.html
           cp examples/cesium-demo/paris.html _site/paris.html
           cp examples/cesium-demo/cog.html _site/cog.html
-          # Synthetic COG test fixtures for the gallery's local-dataset links
-          # (real public COGs are streamed remotely, never bundled).
-          # NOTE: examples/paris-cog/ (two ~48 MB real-data COGs) is deliberately
-          # NOT copied here — it lives only in the GitHub repository, where the
-          # 100 MB per-file limit applies but the Pages size budget does not.
-          cp examples/COG/test_*.tif _site/cog/
+          cp examples/cesium-demo/phase3.html _site/phase3.html
+          # Only the COG fixtures the demo pages actually reference — an
+          # explicit allowlist, deliberately NOT a glob. Everything too big
+          # or unneeded for Pages stays out of the published site:
+          #   - unit-test-only fixtures (64x64 ramps, predictor/LZW/FP
+          #     variants, palette and s2-shaped fixtures): repo/local only;
+          #   - oversized local-only rasters in examples/COG/ (ESA
+          #     WorldCover ~102 MB, Copernicus DEM ~41 MB; gitignored);
+          #   - examples/paris-cog/ (two ~48 MB real-data COGs): GitHub
+          #     repository only, where the 100 MB per-file limit applies
+          #     but the Pages size budget does not.
+          # Real public COGs (Sentinel-2) are streamed remotely by the demo,
+          # never bundled. NOTE: examples/pmtiles_demo/ (~726 MB) IS copied
+          # below because the Phase 1 page cannot run without it; it fits
+          # the 1 GiB Pages budget together with the Cesium assets.
+          cp examples/COG/test_imagery.cog.tif _site/cog/
+          cp examples/COG/test_terrain.cog.tif _site/cog/
+          cp examples/COG/test_terrain_int16_demo.cog.tif _site/cog/
+          cp examples/COG/test_terrain_float64_demo.cog.tif _site/cog/
+          cp examples/COG/test_jpeg.tif _site/cog/
+          cp examples/COG/test_webp.tif _site/cog/
           cp dist/pmtiles-sw.js _site/pmtiles-sw.js
           cp -r dist/* _site/dist/
           cp -r examples/pmtiles_demo/* _site/data/
