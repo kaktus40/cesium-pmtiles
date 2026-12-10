@@ -1,6 +1,17 @@
+/**
+ * CesiumJS integration barrel (`cesium-pmtiles/cesium`).
+ *
+ * Re-exports the direct PMTiles providers/resource hook (Mode B) and the
+ * Phase 2 COG providers/rasterizer. Everything here depends on the
+ * structural Cesium types passed in by the caller, never on a bundler's
+ * Cesium import, so the library stays Cesium-version agnostic.
+ */
 export * from './imagery-provider';
 export * from './terrain-provider';
 export * from './resource-hook';
 export * from './quantized-mesh';
 export * from './building-style';
 export * from './offline-viewer';
+export * from './cog-imagery-provider';
+export * from './cog-terrain-provider';
+export * from './cog-rasterizer';

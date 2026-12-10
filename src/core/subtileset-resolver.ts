@@ -1,11 +1,29 @@
+/**
+ * 3D Tiles 1.1 subtileset metadata resolver.
+ *
+ * CesiumJS requests `sub/<name>.json` files that a single PMTiles archive
+ * may store inline in its JSON metadata, as a Range-addressable
+ * `_meta.sqlite`, or as pre-extracted static JSON files. This resolver
+ * tries those sources in a configurable order so static hosting needs no
+ * server-side SQLite.
+ */
 import { decompressGzip, isGzipBytes } from './gzip';
 import { DecompressFn, SqliteRangeAdapter } from './types';
 
+/**
+ * A resolved subtileset payload (raw bytes, already UTF-8/gzip-decoded by
+ * the resolver) tagged with its provenance: `inline`, `static`, or
+ * `sqlite`.
+ */
 export interface SubtilesetResolution {
   data: Uint8Array;
   source: 'inline' | 'static' | 'sqlite';
 }
 
+/**
+ * Options for `SubtilesetResolver`. Field-level docs are on each member;
+ * `strategyOrder` defaults to `['sqlite', 'static']` after inline lookup.
+ */
 export interface SubtilesetResolverOptions {
   /** Base URL for pre-extracted static `sub/*.json` files. */
   staticBaseUrl?: string;
@@ -103,12 +121,22 @@ export class SubtilesetResolver {
   }
 }
 
+/**
+ * Minimal structural type of a sql.js-httpvfs database worker: only the
+ * `db.query(sql, params)` surface used by `createSqlJsHttpvfsAdapter` is
+ * required. Rows are plain objects keyed by column name.
+ */
 export interface SqlJsHttpvfsWorkerLike {
   db: {
     query(sql: string, params?: unknown[]): Promise<Array<Record<string, unknown>>>;
   };
 }
 
+/**
+ * Options for `createSqlJsHttpvfsAdapter`: a `createWorker(sqliteUrl)`
+ * factory plus an optional parameterized SQL query whose `?` placeholder
+ * receives the subtileset URI.
+ */
 export interface SqlJsHttpvfsAdapterOptions {
   /**
    * Factory creating a `sql.js-httpvfs` worker for a given `meta_sqlite` URL.

@@ -1,0 +1,380 @@
+/**
+ * @module cesium/cog-rasterizer
+ *
+ * Purpose:
+ *   Renders one Cesium imagery tile (256x256 RGBA) from decoded COG sample
+ *   tiles by per-pixel resampling: geographic or projected (UTM) COGs,
+ *   single multi-band COGs, and natural-colour composites built from three
+ *   separate single-band COGs (e.g. Sentinel-2 B04/B03/B02 reflectance
+ *   bands). This is the piece that makes projected COGs work in Cesium's
+ *   WebMercator tile grid: every output pixel is converted lon/lat ->
+ *   native CRS metres -> COG pixel coordinates and bilinearly sampled.
+ *
+ * Data flow:
+ *   provider computes native (x, y) per output pixel
+ *     -> `loadSourceTiles` fetches+decodes the overlapping COG tiles (cached)
+ *     -> `composeRasterTile` bilinearly samples them into RGBA bytes
+ *     -> provider wraps the bytes in an ImageBitmap for Cesium.
+ *
+ * Key design decisions / invariants:
+ *   - Only the COG internal tiles overlapping the requested tile (plus a
+ *     1-pixel margin) are fetched, via HTTP Range — see CogTileSampleCache.
+ *   - Bilinear corners that fall on the no-data value are replaced by the
+ *     centre value, so no-data borders do not darken edges; a pixel whose
+ *     nearest sample is no-data (or outside the image) is transparent.
+ *   - Paletted images are sampled nearest-neighbour (palette indices are
+ *     categorical, interpolation would invent colours).
+ *   - Float32 imagery samples are assumed normalised to [0, 1].
+ */
+
+import { decodeCogTileSamples } from '../core/cog-decoder';
+import {
+  CogOverview,
+  DecodedSamplesTile,
+  PhotometricInterpretation,
+  TiffMetadata,
+} from '../core/cog-types';
+import { nativePixelSizeAtLevel } from '../core/cog-geo';
+import { RangeFetcher } from '../core/range-fetcher';
+import { sampleToByte } from '../core/cog-resample';
+
+/** One COG participating in a render: a single image, or one colour band. */
+export interface RasterSourceSpec {
+  /** COG URL (Range fetches go here). */
+  url: string;
+  /** Parsed metadata of that COG. */
+  metadata: TiffMetadata;
+  /** Resolution level to sample (undefined = full resolution). */
+  overview?: CogOverview;
+  /**
+   * Lon/lat bounds used to synthesise a geotransform when the COG carries
+   * none (its `origin`/`pixelScale` are missing). Required then.
+   */
+  fallbackBounds?: { west: number; south: number; east: number; north: number };
+}
+
+/** A RasterSourceSpec resolved to concrete pixel geometry at one level. */
+export interface PreparedRasterSource extends RasterSourceSpec {
+  /** Image width in pixels at the chosen level. */
+  effWidth: number;
+  /** Image height in pixels at the chosen level. */
+  effHeight: number;
+  /** Internal tile width in pixels at the chosen level. */
+  effTileW: number;
+  /** Internal tile length in pixels at the chosen level. */
+  effTileL: number;
+  /** Native units per pixel (metres for UTM, degrees for EPSG:4326). */
+  pixelSizeX: number;
+  pixelSizeY: number;
+  /** Native coordinate of the top-left pixel corner. */
+  originX: number;
+  originY: number;
+  /** Decoded internal tiles covering the current request, keyed by tx/ty. */
+  tiles: Map<number, DecodedSamplesTile>;
+}
+
+/** Numeric map key for an internal tile coordinate (tile counts are < 2^16). */
+function tileKey(tx: number, ty: number): number {
+  return tx * 65536 + ty;
+}
+
+/**
+ * Resolve a source spec into pixel geometry at its chosen level. Falls back
+ * to `fallbackBounds` when the COG has no georeferencing tags.
+ *
+ * @throws when neither georeferencing nor fallback bounds are available.
+ */
+export function prepareRasterSource(spec: RasterSourceSpec): PreparedRasterSource {
+  const { metadata, overview } = spec;
+  const effWidth = overview?.width ?? metadata.width;
+  const effHeight = overview?.height ?? metadata.height;
+  let originX = metadata.origin?.lon;
+  let originY = metadata.origin?.lat;
+  let pixelSizeX = nativePixelSizeAtLevel(metadata, overview)?.x;
+  let pixelSizeY = nativePixelSizeAtLevel(metadata, overview)?.y;
+  if (
+    (originX === undefined || originY === undefined || !pixelSizeX || !pixelSizeY) &&
+    spec.fallbackBounds
+  ) {
+    const b = spec.fallbackBounds;
+    originX = b.west;
+    originY = b.north;
+    pixelSizeX = (b.east - b.west) / effWidth;
+    pixelSizeY = (b.north - b.south) / effHeight;
+  }
+  if (
+    originX === undefined ||
+    originY === undefined ||
+    !pixelSizeX ||
+    !pixelSizeY ||
+    pixelSizeX <= 0 ||
+    pixelSizeY <= 0
+  ) {
+    throw new Error(
+      `COG ${spec.url} has no usable georeferencing (ModelPixelScale/ModelTiepoint) ` +
+        'and no fallback bounds were provided.',
+    );
+  }
+  return {
+    ...spec,
+    effWidth,
+    effHeight,
+    effTileW: overview?.tileWidth ?? metadata.tileWidth,
+    effTileL: overview?.tileLength ?? metadata.tileLength,
+    pixelSizeX,
+    pixelSizeY,
+    originX,
+    originY,
+    tiles: new Map(),
+  };
+}
+
+/**
+ * Small LRU-ish cache (insertion-order eviction) of decoded COG sample
+ * tiles, shared across Cesium tile requests so neighbouring output tiles
+ * hitting the same internal COG tile cost one Range fetch, not many.
+ */
+export class CogTileSampleCache {
+  private readonly cache = new Map<string, Promise<DecodedSamplesTile>>();
+
+  /** @param rangeFetcher — fetcher shared with the COG decoder. */
+  constructor(
+    private readonly rangeFetcher: RangeFetcher,
+    private readonly maxEntries = 96,
+  ) {}
+
+  /**
+   * Get (decoding on first use) the internal tile `(tx, ty)` of a source.
+   * Coordinates are tile indices at the source's chosen resolution level.
+   */
+  get(source: PreparedRasterSource, tx: number, ty: number): Promise<DecodedSamplesTile> {
+    const level = source.overview?.level ?? 0;
+    const key = `${source.url}#${level}#${tx},${ty}`;
+    const existing = this.cache.get(key);
+    if (existing) return existing;
+    const promise = decodeCogTileSamples(
+      source.url,
+      this.rangeFetcher,
+      source.metadata,
+      tx * source.effTileW,
+      ty * source.effTileL,
+      source.overview,
+    );
+    this.cache.set(key, promise);
+    if (this.cache.size > this.maxEntries) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest !== undefined && oldest !== key) this.cache.delete(oldest);
+    }
+    return promise;
+  }
+}
+
+/**
+ * Fetch (through the cache) every internal tile of `source` overlapping the
+ * given native-coordinate bounding box, plus a 1-pixel margin for bilinear
+ * sampling, and store them on the prepared source.
+ *
+ * @param bbox — native CRS bounds [minX, minY, maxX, maxY] to cover.
+ */
+export async function loadSourceTiles(
+  cache: CogTileSampleCache,
+  source: PreparedRasterSource,
+  bbox: { minX: number; minY: number; maxX: number; maxY: number },
+): Promise<void> {
+  // Corner-space pixel coordinates (pixel (0,0) spans [0,1) x [0,1)).
+  const gx0 = (bbox.minX - source.originX) / source.pixelSizeX;
+  const gx1 = (bbox.maxX - source.originX) / source.pixelSizeX;
+  const gy0 = (source.originY - bbox.maxY) / source.pixelSizeY;
+  const gy1 = (source.originY - bbox.minY) / source.pixelSizeY;
+  const pxMin = Math.max(0, Math.floor(Math.min(gx0, gx1)) - 1);
+  const pxMax = Math.min(source.effWidth - 1, Math.ceil(Math.max(gx0, gx1)) + 1);
+  const pyMin = Math.max(0, Math.floor(Math.min(gy0, gy1)) - 1);
+  const pyMax = Math.min(source.effHeight - 1, Math.ceil(Math.max(gy0, gy1)) + 1);
+  if (pxMax < pxMin || pyMax < pyMin) return;
+
+  const firstTx = Math.floor(pxMin / source.effTileW);
+  const lastTx = Math.floor(pxMax / source.effTileW);
+  const firstTy = Math.floor(pyMin / source.effTileL);
+  const lastTy = Math.floor(pyMax / source.effTileL);
+  const jobs: Promise<void>[] = [];
+  for (let ty = firstTy; ty <= lastTy; ty++) {
+    for (let tx = firstTx; tx <= lastTx; tx++) {
+      jobs.push(
+        cache.get(source, tx, ty).then((tile) => {
+          source.tiles.set(tileKey(tx, ty), tile);
+        }),
+      );
+    }
+  }
+  await Promise.all(jobs);
+}
+
+/** Raw sample value at a global pixel index of a prepared source. */
+function valueAt(
+  source: PreparedRasterSource,
+  tile: DecodedSamplesTile,
+  localX: number,
+  localY: number,
+  channel: number,
+): number {
+  void source;
+  const idx = (localY * tile.width + localX) * tile.samplesPerPixel + channel;
+  return tile.data[idx] ?? 0;
+}
+
+/**
+ * Sample one source at continuous pixel-index coordinates `(px, py)`
+ * (pixel centres at integers). Returns per-channel values, or `undefined`
+ * when the nearest sample is outside the image or equals the no-data value.
+ */
+function sampleSource(
+  source: PreparedRasterSource,
+  px: number,
+  py: number,
+): number[] | undefined {
+  if (px < -0.5 || py < -0.5 || px > source.effWidth - 0.5 || py > source.effHeight - 0.5) {
+    return undefined;
+  }
+  const cx = Math.max(0, Math.min(source.effWidth - 1, Math.round(px)));
+  const cy = Math.max(0, Math.min(source.effHeight - 1, Math.round(py)));
+  const centreTile = source.tiles.get(tileKey(Math.floor(cx / source.effTileW), Math.floor(cy / source.effTileL)));
+  if (!centreTile) return undefined;
+  const spp = centreTile.samplesPerPixel;
+  const centre: number[] = [];
+  for (let c = 0; c < spp; c++) {
+    centre.push(
+      valueAt(source, centreTile, cx - Math.floor(cx / source.effTileW) * source.effTileW, cy - Math.floor(cy / source.effTileL) * source.effTileL, c),
+    );
+  }
+  const nodata = source.metadata.noDataValue;
+  if (nodata !== undefined && centre.some((v) => v === nodata)) return undefined;
+
+  const x0 = Math.floor(px);
+  const y0 = Math.floor(py);
+  const fx = px - x0;
+  const fy = py - y0;
+  const corners: [number, number][] = [
+    [x0, y0],
+    [x0 + 1, y0],
+    [x0, y0 + 1],
+    [x0 + 1, y0 + 1],
+  ];
+  const result: number[] = new Array(spp).fill(0);
+  for (const [gxRaw, gyRaw] of corners) {
+    const gx = Math.max(0, Math.min(source.effWidth - 1, gxRaw));
+    const gy = Math.max(0, Math.min(source.effHeight - 1, gyRaw));
+    const tx = Math.floor(gx / source.effTileW);
+    const ty = Math.floor(gy / source.effTileL);
+    const tile = source.tiles.get(tileKey(tx, ty));
+    if (!tile) return undefined;
+    const lx = gx - tx * source.effTileW;
+    const ly = gy - ty * source.effTileL;
+    const w =
+      (gxRaw === x0 ? 1 - fx : fx) * (gyRaw === y0 ? 1 - fy : fy);
+    for (let c = 0; c < spp; c++) {
+      let v = valueAt(source, tile, lx, ly, c);
+      if (nodata !== undefined && v === nodata) v = centre[c] ?? v;
+      result[c] = (result[c] ?? 0) + v * w;
+    }
+  }
+  return result;
+}
+
+/** Convert a sampled value of a source to a colour byte (see sampleToByte). */
+function sourceToByte(source: PreparedRasterSource, value: number, stretchMax: number): number {
+  const bits = source.metadata.bitsPerSample[0] ?? 8;
+  if (bits === 32) {
+    // Float imagery is assumed normalised to [0, 1].
+    return Math.max(0, Math.min(255, Math.round(value * 255)));
+  }
+  return sampleToByte(value, bits, stretchMax);
+}
+
+/**
+ * Compose one output tile's RGBA bytes from prepared, tile-loaded sources.
+ *
+ * @param sources — 1 source (`mode: 'single'`) or 3 sources in R,G,B order
+ *        (`mode: 'bands'`), each single-band.
+ * @param mode — 'single' for one multi-band/grayscale/palette COG, 'bands'
+ *        for a three-band composite from separate COGs.
+ * @param nativeCoords — interleaved native (x, y) per output pixel,
+ *        length `outputWidth * outputHeight * 2`, row-major.
+ * @param uint16StretchMax — stretch ceiling for 16-bit samples (see
+ *        `sampleToByte`); ignored for 8-bit sources.
+ * @returns RGBA bytes, length `outputWidth * outputHeight * 4`.
+ */
+export function composeRasterTile(options: {
+  sources: PreparedRasterSource[];
+  mode: 'single' | 'bands';
+  nativeCoords: Float32Array;
+  outputWidth: number;
+  outputHeight: number;
+  uint16StretchMax: number;
+}): Uint8ClampedArray<ArrayBuffer> {
+  const { sources, mode, nativeCoords, outputWidth, outputHeight, uint16StretchMax } = options;
+  const rgba = new Uint8ClampedArray(outputWidth * outputHeight * 4);
+
+  for (let i = 0; i < outputWidth * outputHeight; i++) {
+    const nativeX = nativeCoords[i * 2] ?? 0;
+    const nativeY = nativeCoords[i * 2 + 1] ?? 0;
+    const out = i * 4;
+
+    if (mode === 'bands') {
+      const sampled = sources.map((src) =>
+        sampleSource(
+          src,
+          (nativeX - src.originX) / src.pixelSizeX - 0.5,
+          (src.originY - nativeY) / src.pixelSizeY - 0.5,
+        ),
+      );
+      if (sampled.some((s) => s === undefined)) continue; // transparent
+      for (let c = 0; c < 3; c++) {
+        rgba[out + c] = sourceToByte(sources[c] as PreparedRasterSource, sampled[c]?.[0] ?? 0, uint16StretchMax);
+      }
+      rgba[out + 3] = 255;
+      continue;
+    }
+
+    const source = sources[0] as PreparedRasterSource;
+    const px = (nativeX - source.originX) / source.pixelSizeX - 0.5;
+    const py = (source.originY - nativeY) / source.pixelSizeY - 0.5;
+    const meta = source.metadata;
+
+    if (meta.photometric === PhotometricInterpretation.Palette) {
+      // Categorical indices: nearest neighbour only.
+      if (px < -0.5 || py < -0.5 || px > source.effWidth - 0.5 || py > source.effHeight - 0.5) {
+        continue;
+      }
+      const gx = Math.max(0, Math.min(source.effWidth - 1, Math.round(px)));
+      const gy = Math.max(0, Math.min(source.effHeight - 1, Math.round(py)));
+      const tx = Math.floor(gx / source.effTileW);
+      const ty = Math.floor(gy / source.effTileL);
+      const tile = source.tiles.get(tileKey(tx, ty));
+      const colorMap = source.overview?.colorMap ?? meta.colorMap;
+      if (!tile || !colorMap) continue;
+      const idx = tile.data[(gy - ty * source.effTileL) * tile.width + (gx - tx * source.effTileW)] ?? 0;
+      if (meta.noDataValue !== undefined && idx === meta.noDataValue) continue;
+      rgba[out] = (colorMap[idx] ?? 0) >> 8;
+      rgba[out + 1] = (colorMap[256 + idx] ?? 0) >> 8;
+      rgba[out + 2] = (colorMap[512 + idx] ?? 0) >> 8;
+      rgba[out + 3] = 255;
+      continue;
+    }
+
+    const sampled = sampleSource(source, px, py);
+    if (!sampled) continue; // transparent (outside image or no-data)
+    if ((sampled.length ?? 0) >= 3) {
+      rgba[out] = sourceToByte(source, sampled[0] ?? 0, uint16StretchMax);
+      rgba[out + 1] = sourceToByte(source, sampled[1] ?? 0, uint16StretchMax);
+      rgba[out + 2] = sourceToByte(source, sampled[2] ?? 0, uint16StretchMax);
+    } else {
+      let v = sourceToByte(source, sampled[0] ?? 0, uint16StretchMax);
+      if (meta.photometric === PhotometricInterpretation.WhiteIsZero) v = 255 - v;
+      rgba[out] = v;
+      rgba[out + 1] = v;
+      rgba[out + 2] = v;
+    }
+    rgba[out + 3] = 255;
+  }
+  return rgba;
+}

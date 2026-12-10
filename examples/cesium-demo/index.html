@@ -1,661 +1,148 @@
 <!DOCTYPE html>
+<!--
+  Demo index page: the entry point presenting the two demo phases shipped in
+  this directory and linking to them in reading order:
+    - Phase 1 (`paris.html`): the original Paris PMTiles demo (Phase 1) —
+      the bundled offline dataset (terrain, ortho imagery, 3D buildings)
+      streamed by Range from PMTiles archives.
+    - Phase 2 (`cog.html`): the COG streaming gallery (Phase 2) — Cloud
+      Optimized GeoTIFF imagery and Float32 terrain streamed by Range.
+  The Cesium viewer itself is shared by both phases and lives in
+  `viewer.html`; the phase pages link directly to it, full page, via query
+  parameters. Keep this page free of Cesium/JS-framework loads: it must
+  render instantly and work even when the viewer bundle is still loading.
+-->
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>cesium-pmtiles — Local Demo (Terrain + Imagery + 3D Tiles 1.1)</title>
-    <!--
-      Air-gapped/local-first CesiumJS loading:
-      - Serve Cesium Build assets at ./cesium/ (see serve-demo.mjs and GitHub Pages workflow).
-      - No Cesium ion token is used by this demo.
-    -->
-    <link href="./cesium/Widgets/widgets.css" rel="stylesheet" />
-    <script>
-      window.CESIUM_BASE_URL = './cesium/';
-    </script>
-    <script src="./cesium/Cesium.js"></script>
-    <style>
-      html,
-      body,
-      #cesiumContainer {
-        width: 100%;
-        height: 100%;
-        margin: 0;
-        padding: 0;
-        overflow: hidden;
-        background: #0f172a;
-        font-family: system-ui, sans-serif;
-      }
-      #hud {
-        position: absolute;
-        top: 12px;
-        left: 12px;
-        z-index: 10;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        max-width: 460px;
-      }
-      #status,
-      #controls {
-        background: rgba(15, 23, 42, 0.85);
-        color: #f8fafc;
-        padding: 8px 12px;
-        border-radius: 6px;
-        font-size: 13px;
-      }
-      #controls {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 8px 12px;
-      }
-      #controls[hidden] {
-        display: none;
-      }
-      #controls label {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 12px;
-      }
-      #buildingsMode {
-        background: #1e293b;
-        color: #f8fafc;
-        border: 1px solid #475569;
-        border-radius: 4px;
-        padding: 4px 8px;
-        font-size: 12px;
-        cursor: pointer;
-      }
-      #buildingsToggle {
-        background: #1e293b;
-        color: #f8fafc;
-        border: 1px solid #475569;
-        border-radius: 4px;
-        padding: 4px 10px;
-        font-size: 12px;
-        cursor: pointer;
-      }
-      #buildingsToggle[aria-pressed='true'] {
-        background: #0284c7;
-        border-color: #38bdf8;
-      }
-      #drapeAlphaControl[hidden] {
-        display: none;
-      }
-      #drapeAlpha {
-        width: 88px;
-        accent-color: #38bdf8;
-      }
-      #drapeToggle {
-        background: #1e293b;
-        color: #f8fafc;
-        border: 1px solid #475569;
-        border-radius: 4px;
-        padding: 4px 10px;
-        font-size: 12px;
-        cursor: pointer;
-      }
-      #drapeToggle[aria-pressed='true'] {
-        background: #0284c7;
-        border-color: #38bdf8;
-      }
-      #stats {
-        background: rgba(15, 23, 42, 0.85);
-        color: #f8fafc;
-        padding: 8px 12px;
-        border-radius: 6px;
-        font-size: 12px;
-        margin-top: 8px;
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      }
-      #stats .stat {
-        display: flex;
-        justify-content: space-between;
-        gap: 12px;
-      }
-    </style>
-  </head>
-  <body>
-    <div id="hud">
-      <div id="status">Initializing demo (PMTiles HTTP Range)…</div>
-      <div id="controls" hidden>
-        <button id="buildingsToggle" type="button" aria-pressed="true">Buildings: ON</button>
-        <label for="buildingsMode">
-          Mode
-          <select id="buildingsMode">
-            <option value="drape">Runtime Drape (Ortho 15cm)</option>
-            <option value="solid">Solid Color (Height + COLOR_0)</option>
-          </select>
-        </label>
-        <label id="drapeAlphaControl" for="drapeAlpha" hidden>
-          Alpha
-          <input id="drapeAlpha" type="range" min="0" max="1" step="0.05" value="1" />
-          <span id="drapeAlphaValue">1.00</span>
-        </label>
-        <label id="drapingLevelLabel" for="drapingLevel" hidden>
-          Drape level
-          <select id="drapingLevel">
-            <option value="0">None (solid)</option>
-          </select>
-        </label>
-        <button id="drapeToggle" type="button" aria-pressed="true">Draping: ON</button>
-      </div>
-      <div id="stats" hidden>
-        <div class="stat"><span>HTTP requests:</span> <span id="statReq">0</span></div>
-        <div class="stat"><span>Bytes transferred:</span> <span id="statBytes">0</span></div>
-        <div class="stat"><span>Mode:</span> <span id="statMode">—</span></div>
-      </div>
-    </div>
-    <div id="cesiumContainer"></div>
-
-    <script type="module">
-      import {
-        ShardedPMTilesSource,
-        PMTilesTerrainProvider,
-        PMTilesImageryProvider,
-        installPMTilesResourceHook,
-        createBuildingStyleShader,
-        createOfflineViewer,
-      } from './dist/index.js';
-
-      const statusEl = document.getElementById('status');
+<head>
+  <script>
+    // Backward compatibility: before the viewer moved to viewer.html, the
+    // demo was served at `/` with dataset query parameters (e.g.
+    // `/?cog=...&cogTerrain=...`, as in older docs/bookmarks). If such
+    // viewer parameters are present, forward them untouched to viewer.html;
+    // a bare `/` (no viewer parameters) stays on this presentation index.
+    (function () {
+      const viewerParams = [
+        'cog', 'cogTerrain', 'cogRed', 'cogGreen', 'cogBlue', 'cogStretch',
+        'terrain', 'imagery', 'imageryExt', 'imageryScheme', 'buildings', 'buildingsMode', 'sw',
+      ];
       const params = new URLSearchParams(window.location.search);
-      const baseUrl = new URL('./', window.location.href);
-      const swPrefix = `${baseUrl.pathname}__pmtiles__/`;
-
-      // Defaults: single Paris dataset (examples/pmtiles_demo), served at /data/.
-      // A single buildings variant is included: buildings_3dtiles
-      // (8 shards, z16-z18, 472 root children — drapage stable).
-      const preset = {
-        terrain: './data/terrain_1m_z18.pmtiles',
-        imagery: './data/imagery_15cm_z18.shards.json',
-        buildings: './data/buildings_3dtiles.shards.json',
-      };
-      const terrainUrl = new URL(params.get('terrain') ?? preset.terrain, baseUrl).toString();
-      const imageryParam = params.get('imagery') ?? preset.imagery;
-      const imageryUrl = imageryParam ? new URL(imageryParam, baseUrl).toString() : null;
-      const imageryExt = params.get('imageryExt') ?? 'webp';
-      const imageryScheme = params.get('imageryScheme') ?? 'tms';
-      const buildingsUrl = new URL(params.get('buildings') ?? preset.buildings, baseUrl).toString();
-
-      async function configureServiceWorker(sw) {
-        await Promise.race([
-          new Promise((resolve) => {
-            const channel = new MessageChannel();
-            channel.port1.onmessage = () => resolve();
-            sw.postMessage(
-              {
-                type: 'PMTILES_CONFIGURE',
-                prefix: swPrefix,
-                datasets: {
-                  terrain: { url: terrainUrl, tileFormat: 'terrain', yScheme: 'tms' },
-                  buildings: { url: buildingsUrl, tileFormat: 'glb', yScheme: 'xyz' },
-                  ...(imageryUrl
-                    ? { ortho: { url: imageryUrl, tileFormat: imageryExt, yScheme: imageryScheme } }
-                    : {}),
-                },
-              },
-              [channel.port2],
-            );
-          }),
-          new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('Service Worker ACK timeout')), 10000),
-          ),
-        ]);
+      if (viewerParams.some((key) => params.has(key))) {
+        window.location.replace(
+          'viewer.html' + window.location.search + window.location.hash,
+        );
       }
-
-      async function registerPMTilesServiceWorker() {
-        if (!('serviceWorker' in navigator)) {
-          throw new Error('Service Worker is not supported in this browser');
-        }
-
-        const reg = await navigator.serviceWorker.register('./pmtiles-sw.js', {
-          scope: './',
-          updateViaCache: 'none',
-        });
-        await navigator.serviceWorker.ready;
-
-        if (!navigator.serviceWorker.controller) {
-          await Promise.race([
-            new Promise((resolve) => {
-              navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true });
-            }),
-            new Promise((_, reject) =>
-              setTimeout(() => reject(new Error('Service Worker controller timeout')), 10000),
-            ),
-          ]);
-        }
-
-        const sw = navigator.serviceWorker.controller || reg.active;
-        if (!sw) {
-          throw new Error('No active Service Worker');
-        }
-
-        navigator.serviceWorker.addEventListener('controllerchange', () => {
-          if (navigator.serviceWorker.controller) {
-            void configureServiceWorker(navigator.serviceWorker.controller).catch(() => {});
-          }
-        });
-
-        await configureServiceWorker(sw);
-      }
-
-      function tileToLonLat(z, x, yTms) {
-        const nx = 1 << (z + 1);
-        const ny = 1 << z;
-        const lon = -180 + ((x + 0.5) / nx) * 360;
-        const lat = -90 + ((yTms + 0.5) / ny) * 180;
-        return { lon, lat };
-      }
-
-      function pickTargetFromLayerJson(layerJson) {
-        const available = layerJson?.available;
-        if (Array.isArray(available)) {
-          for (let z = Math.min(12, available.length - 1); z >= 0; z--) {
-            const ranges = available[z];
-            if (!Array.isArray(ranges) || ranges.length === 0) continue;
-            let best = ranges[0];
-            let bestArea = -1;
-            for (const r of ranges) {
-              const area = (r.endX - r.startX + 1) * (r.endY - r.startY + 1);
-              if (area > bestArea) {
-                bestArea = area;
-                best = r;
-              }
-            }
-            const cx = Math.floor((best.startX + best.endX) / 2);
-            const cy = Math.floor((best.startY + best.endY) / 2);
-            return tileToLonLat(z, cx, cy);
-          }
-        }
-        const b = layerJson?.bounds;
-        if (Array.isArray(b) && b.length === 4) {
-          return { lon: (b[0] + b[2]) / 2, lat: (b[1] + b[3]) / 2 };
-        }
-        return null;
-      }
-
-      async function frame3DView(viewer, tileset, layerJson) {
-        const qLon = params.get('lon');
-        const qLat = params.get('lat');
-        const qAlt = Number(params.get('alt') ?? 3500);
-
-        if (qLon !== null && qLat !== null) {
-          viewer.camera.setView({
-            destination: Cesium.Cartesian3.fromDegrees(Number(qLon), Number(qLat), qAlt),
-            orientation: {
-              heading: Cesium.Math.toRadians(25),
-              pitch: Cesium.Math.toRadians(-28),
-              roll: 0,
-            },
-          });
-          return;
-        }
-
-        if (tileset && tileset.boundingSphere && tileset.boundingSphere.radius < 100_000) {
-          await viewer.zoomTo(
-            tileset,
-            new Cesium.HeadingPitchRange(
-              Cesium.Math.toRadians(25),
-              Cesium.Math.toRadians(-28),
-              Math.min(Math.max(tileset.boundingSphere.radius * 0.45, 1200), 6000),
-            ),
-          );
-          return;
-        }
-
-        const target = pickTargetFromLayerJson(layerJson);
-        if (target) {
-          viewer.camera.setView({
-            destination: Cesium.Cartesian3.fromDegrees(target.lon, target.lat, qAlt),
-            orientation: {
-              heading: Cesium.Math.toRadians(25),
-              pitch: Cesium.Math.toRadians(-28),
-              roll: 0,
-            },
-          });
-        }
-      }
-
-      async function main() {
-        let useServiceWorker = false;
-        try {
-          await registerPMTilesServiceWorker();
-          useServiceWorker = true;
-          statusEl.textContent = 'Mode A (Service Worker) active — Loading CesiumJS…';
-        } catch (swErr) {
-          console.warn('Service Worker unavailable, falling back to Mode B (Direct Providers):', swErr);
-          statusEl.textContent = 'Mode B (Direct Providers) active — Loading CesiumJS…';
-        }
-
-        let terrainProvider;
-        let tilesetUrl;
-        let layerJson = null;
-
-        if (useServiceWorker) {
-          terrainProvider = await Cesium.CesiumTerrainProvider.fromUrl(`${swPrefix}terrain/`);
-          tilesetUrl = `${swPrefix}buildings/tileset.json`;
-          try {
-            const resp = await fetch(`${swPrefix}terrain/layer.json`);
-            if (resp.ok) layerJson = await resp.json();
-          } catch {}
-        } else {
-          const terrainSource = new ShardedPMTilesSource({
-            url: terrainUrl,
-            tileFormat: 'terrain',
-            yScheme: 'tms',
-          });
-          const buildingsSource = new ShardedPMTilesSource({
-            url: buildingsUrl,
-            tileFormat: 'glb',
-            yScheme: 'xyz',
-          });
-          installPMTilesResourceHook(Cesium.Resource, new Map([['buildings', buildingsSource]]));
-          terrainProvider = new PMTilesTerrainProvider({ source: terrainSource, cesium: Cesium });
-          tilesetUrl = 'pmtiles://buildings/tileset.json';
-          try {
-            const raw = await terrainSource.getMetadataResource('layer.json');
-            layerJson = typeof raw === 'string' ? JSON.parse(raw) : raw;
-          } catch {}
-        }
-
-        // Air-gapped-safe viewer: no ion, no external basemap/geocoder, local terrain/imagery only.
-        const viewer = createOfflineViewer({
-          cesium: Cesium,
-          container: 'cesiumContainer',
-          terrainProvider,
-          imageryProvider: false,
-          viewerOptions: {
-            // Keep credits visible for local attribution/debugging; no remote requests are made.
-            creditContainer: undefined,
-          },
-        });
-
-        const parseOrthoMetadata = (orthoMeta) => {
-          let rectangle;
-          let minZoom = 0;
-          let maxZoom = 18;
-          const parsedMinZoom = Number(orthoMeta?.minzoom);
-          if (Number.isFinite(parsedMinZoom) && parsedMinZoom >= 0) {
-            minZoom = parsedMinZoom;
-          }
-          const parsedMaxZoom = Number(orthoMeta?.maxzoom);
-          if (Number.isFinite(parsedMaxZoom) && parsedMaxZoom >= 0) {
-            maxZoom = parsedMaxZoom;
-          }
-          const rawBounds = orthoMeta?.bounds;
-          const b =
-            typeof rawBounds === 'string'
-              ? rawBounds.split(',').map(Number)
-              : Array.isArray(rawBounds)
-                ? rawBounds.map(Number)
-                : null;
-          if (b && b.length === 4 && b.every(Number.isFinite)) {
-            rectangle = Cesium.Rectangle.fromDegrees(b[0], b[1], b[2], b[3]);
-          }
-          return { rectangle, minZoom, maxZoom };
-        };
-
-        let maxOrthoZoom = 0;
-        let createOrthoProvider = null;
-        if (imageryUrl) {
-          if (useServiceWorker) {
-            let orthoMeta = null;
-            try {
-              const orthoMetaResp = await fetch(`${swPrefix}ortho/layer.json`);
-              if (orthoMetaResp.ok) {
-                orthoMeta = await orthoMetaResp.json();
-              }
-            } catch {}
-            const { rectangle, minZoom, maxZoom } = parseOrthoMetadata(orthoMeta);
-            maxOrthoZoom = maxZoom;
-
-            createOrthoProvider = (minLevel = minZoom, maxLevel = maxOrthoZoom) =>
-              new Cesium.UrlTemplateImageryProvider({
-                url: `${swPrefix}ortho/{z}/{x}/{y}.${imageryExt}`,
-                minimumLevel: minLevel,
-                maximumLevel: maxLevel,
-                ...(rectangle ? { rectangle } : {}),
-              });
-            viewer.imageryLayers.addImageryProvider(createOrthoProvider());
-          } else {
-            const orthoSource = new ShardedPMTilesSource({
-              url: imageryUrl,
-              tileFormat: imageryExt,
-              yScheme: imageryScheme,
-            });
-            let orthoMeta = null;
-            try {
-              await orthoSource.init();
-              orthoMeta = await orthoSource.getMetadata();
-            } catch {}
-            const { rectangle, minZoom, maxZoom } = parseOrthoMetadata(orthoMeta);
-            maxOrthoZoom = maxZoom;
-
-            createOrthoProvider = (minLevel = minZoom, maxLevel = maxOrthoZoom) =>
-              new PMTilesImageryProvider({
-                source: orthoSource,
-                cesium: Cesium,
-                minimumLevel: minLevel,
-                maximumLevel: maxLevel,
-                ...(rectangle ? { rectangle } : {}),
-              });
-            viewer.imageryLayers.addImageryProvider(createOrthoProvider());
-          }
-          // Populate the draping level selector with levels 1..maxOrthoZoom.
-          const drapingLevelSelect = document.getElementById('drapingLevel');
-          const drapingLevelLabel = document.getElementById('drapingLevelLabel');
-          if (drapingLevelSelect && drapingLevelLabel && maxOrthoZoom > 0) {
-            drapingLevelSelect.innerHTML = '<option value="0">None (solid)</option>';
-            for (let z = 1; z <= maxOrthoZoom; z++) {
-              const opt = document.createElement('option');
-              opt.value = String(z);
-              opt.textContent = String(z);
-              drapingLevelSelect.appendChild(opt);
-            }
-            // Default: use the maximum available level for best quality.
-            drapingLevelSelect.value = String(maxOrthoZoom);
-            drapingLevelLabel.hidden = false;
-            drapingLevelSelect.hidden = false;
-          }
-        }
-
-        const modeLabel = useServiceWorker ? 'Mode A: Service Worker' : 'Mode B: Direct Providers';
-        const controlsEl = document.getElementById('controls');
-        const buildingsToggleBtn = document.getElementById('buildingsToggle');
-        const modeSelect = document.getElementById('buildingsMode');
-        const alphaControlEl = document.getElementById('drapeAlphaControl');
-        const alphaInput = document.getElementById('drapeAlpha');
-        const alphaValueEl = document.getElementById('drapeAlphaValue');
-        const drapeToggleBtn = document.getElementById('drapeToggle');
-        const statsEl = document.getElementById('stats');
-        const statReqEl = document.getElementById('statReq');
-        const statBytesEl = document.getElementById('statBytes');
-        const statModeEl = document.getElementById('statMode');
-        let buildingsEnabled = true;
-
-        const buildingStyle = createBuildingStyleShader({
-          cesium: Cesium,
-          heightProperty: 'height',
-          levelsProperty: 'levels',
-          usageProperty: 'usage',
-          wallMaterialProperty: 'wall_material',
-          roofMaterialProperty: 'roof_material',
-          maxHeightMeters: 60,
-          drapeAlpha: 1,
-        });
-
-        let tileset = null;
-        let drapeLayer = null;
-        let drapingLevel = maxOrthoZoom > 0 ? maxOrthoZoom : 0;
-        const drapeCustomShader = buildingStyle.customShader;
-        let hoverState = null;
-
-        try {
-          tileset = await Cesium.Cesium3DTileset.fromUrl(tilesetUrl);
-          if (createOrthoProvider && tileset.imageryLayers) {
-            drapeLayer = tileset.imageryLayers.addImageryProvider(createOrthoProvider(0, drapingLevel));
-            drapeLayer.alpha = 0.0;
-            tileset.customShader = drapeCustomShader;
-          }
-          viewer.scene.primitives.add(tileset);
-        } catch (err) {
-          console.warn('3D Tiles failed to load (check ?buildings=...):', err);
-          tileset = null;
-        }
-
-        function setDrapingLevel(level) {
-          drapingLevel = level;
-          if (!tileset) return;
-          // Remove existing drape layer from the tileset.
-          if (drapeLayer) {
-            try { tileset.imageryLayers.remove(drapeLayer); } catch {}
-            drapeLayer = null;
-          }
-          if (level === 0 || !createOrthoProvider) {
-            drapeToggleBtn.setAttribute('aria-pressed', 'false');
-            drapeToggleBtn.textContent = 'Draping: OFF';
-            return;
-          }
-          // Recreate with the chosen maximum level.
-          drapeLayer = tileset.imageryLayers.addImageryProvider(createOrthoProvider(0, level));
-          drapeLayer.alpha = drapeToggleBtn.getAttribute('aria-pressed') === 'true' ? Number(alphaInput.value) : 0.0;
-          tileset.customShader = drapeCustomShader;
-          drapeToggleBtn.setAttribute('aria-pressed', 'true');
-          drapeToggleBtn.textContent = 'Draping: ON';
-        }
-
-        const drapingLevelSelect = document.getElementById('drapingLevel');
-        if (drapingLevelSelect) {
-          drapingLevelSelect.addEventListener('change', () => {
-            setDrapingLevel(Number(drapingLevelSelect.value));
-          });
-        }
-
-        const hoverHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
-        hoverHandler.setInputAction((movement) => {
-          if (!buildingsEnabled || modeSelect.value !== 'solid' || !tileset) {
-            hoverState = buildingStyle.clearHoverHighlight(hoverState);
-            return;
-          }
-          const picked = viewer.scene.pick(movement.endPosition);
-          if (hoverState && picked === hoverState.feature) {
-            return;
-          }
-          if (picked instanceof Cesium.Cesium3DTileFeature && picked.tileset === tileset) {
-            hoverState = buildingStyle.applyHoverHighlight(picked, hoverState);
-          } else {
-            hoverState = buildingStyle.clearHoverHighlight(hoverState);
-          }
-        }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
-
-        function applyBuildingsMode(mode) {
-          hoverState = buildingStyle.clearHoverHighlight(hoverState);
-          if (tileset) {
-            tileset.show = buildingsEnabled;
-            if (buildingsEnabled) {
-              if (mode === 'drape') {
-                tileset.style = undefined;
-                tileset.colorBlendMode = Cesium.Cesium3DTileColorBlendMode.HIGHLIGHT;
-                const alpha = Number(alphaInput.value);
-                if (drapeLayer) drapeLayer.alpha = alpha;
-                buildingStyle.setDrapeAlpha(alpha);
-              } else {
-                if (drapeLayer) drapeLayer.alpha = 0.0;
-                buildingStyle.setDrapeAlpha(0.0);
-                tileset.colorBlendMode = Cesium.Cesium3DTileColorBlendMode.MIX;
-                tileset.colorBlendAmount = 0.55;
-                tileset.style = buildingStyle.style;
-              }
-            }
-          }
-
-          buildingsToggleBtn.setAttribute('aria-pressed', String(buildingsEnabled));
-          buildingsToggleBtn.textContent = `Buildings: ${buildingsEnabled ? 'ON' : 'OFF'}`;
-          modeSelect.disabled = !buildingsEnabled || !tileset;
-          alphaControlEl.hidden = !buildingsEnabled || !tileset || mode !== 'drape';
-
-          if (!tileset) {
-            statusEl.textContent = `Terrain + Imagery loaded (${modeLabel})`;
-          } else if (!buildingsEnabled) {
-            statusEl.textContent = `Paris 3D (${modeLabel}) — Buildings: OFF`;
-          } else {
-            const label = modeSelect.selectedOptions[0]?.textContent ?? mode;
-            statusEl.textContent = `Paris 3D (${modeLabel}) — Buildings: ${label}`;
-          }
-        }
-
-        buildingsToggleBtn.addEventListener('click', () => {
-          buildingsEnabled = !buildingsEnabled;
-          applyBuildingsMode(modeSelect.value);
-        });
-
-        modeSelect.addEventListener('change', () => {
-          applyBuildingsMode(modeSelect.value);
-        });
-
-        alphaInput.addEventListener('input', () => {
-          const alpha = Number(alphaInput.value);
-          alphaValueEl.textContent = alpha.toFixed(2);
-          if (modeSelect.value === 'drape') {
-            if (drapeLayer) drapeLayer.alpha = alpha;
-            if (drapeCustomShader) drapeCustomShader.setUniform('u_drapeAlpha', alpha);
-          }
-        });
-
-        drapeToggleBtn.addEventListener('click', () => {
-          const enabled = drapeToggleBtn.getAttribute('aria-pressed') !== 'true';
-          drapeToggleBtn.setAttribute('aria-pressed', String(enabled));
-          drapeToggleBtn.textContent = `Draping: ${enabled ? 'ON' : 'OFF'}`;
-          buildingStyle.setDrapingEnabled(enabled);
-          if (enabled) {
-            if (drapingLevel > 0 && createOrthoProvider) {
-              setDrapingLevel(drapingLevel);
-            } else if (drapeLayer) {
-              drapeLayer.alpha = modeSelect.value === 'drape' ? Number(alphaInput.value) : 0.0;
-              tileset.customShader = drapeCustomShader;
-            }
-          } else {
-            if (drapeLayer) drapeLayer.alpha = 0.0;
-          }
-          statModeEl.textContent = enabled && drapingLevel > 0 ? 'Draped' : 'Solid color';
-        });
-
-        // Compteur simple des requêtes HTTP et octets transférés (Ressource Timing API).
-        function refreshStats() {
-          try {
-            const entries = performance.getEntriesByType('resource') || [];
-            let bytes = 0;
-            for (const e of entries) {
-              bytes += Number(e.encodedBodySize) || 0;
-            }
-            statReqEl.textContent = String(entries.length);
-            statBytesEl.textContent = String(Math.round(bytes / 1024)) + ' Ko';
-            statsEl.hidden = false;
-          } catch {
-            // ignore
-          }
-        }
-        setInterval(refreshStats, 1500);
-        refreshStats();
-
-        const initialMode = params.get('buildingsMode') ?? 'drape';
-        if (initialMode === 'off') {
-          buildingsEnabled = false;
-        } else if ([...modeSelect.options].some((o) => o.value === initialMode)) {
-          modeSelect.value = initialMode;
-        }
-        controlsEl.hidden = false;
-        applyBuildingsMode(modeSelect.value);
-        await frame3DView(viewer, tileset, layerJson);
-      }
-
-      main().catch((err) => {
-        console.error(err);
-        statusEl.textContent = `Error: ${err.message}`;
-      });
-    </script>
-  </body>
+    })();
+  </script>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>cesium-pmtiles demo — Phase 1 Paris PMTiles · Phase 2 COG</title>
+  <style>
+    body {
+      margin: 0; min-height: 100vh; font-family: system-ui, sans-serif;
+      background: #0b1220; color: #e2e8f0;
+      display: flex; flex-direction: column; align-items: center;
+      padding: 40px 16px; box-sizing: border-box;
+    }
+    nav {
+      display: flex; flex-wrap: wrap; gap: 8px; justify-content: center;
+      margin-bottom: 28px; font-size: 13px;
+    }
+    nav a {
+      color: #cfe3ff; text-decoration: none; border: 1px solid #263650;
+      background: #111c2e; border-radius: 999px; padding: 6px 14px;
+    }
+    nav a:hover { border-color: #2f6fed; background: #152740; }
+    h1 { font-size: 26px; margin: 0 0 6px; text-align: center; }
+    .subtitle { color: #94a3b8; margin: 0 0 32px; text-align: center; max-width: 720px; line-height: 1.6; }
+    .cards { display: flex; flex-wrap: wrap; gap: 16px; justify-content: center; max-width: 980px; }
+    .card {
+      width: 400px; max-width: 100%; box-sizing: border-box; text-decoration: none;
+      background: #111c2e; border: 1px solid #263650; border-radius: 12px;
+      padding: 20px; color: #e2e8f0;
+    }
+    .card:hover { border-color: #2f6fed; background: #152740; }
+    .card.advanced { width: 816px; max-width: 100%; }
+    .badge {
+      display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: .08em;
+      color: #0b1220; background: #7dd3fc; border-radius: 999px; padding: 2px 10px; margin-bottom: 10px;
+    }
+    .badge.phase2 { background: #a7f3d0; }
+    .badge.advanced { background: #cbd5e1; }
+    .card h2 { font-size: 17px; margin: 0 0 8px; color: #7dd3fc; }
+    .card p { font-size: 13.5px; line-height: 1.55; margin: 0 0 10px; color: #cbd5e1; }
+    .card .open { font-size: 13px; font-weight: 600; color: #7dd3fc; }
+    .card .url { font-size: 12px; color: #64748b; font-family: ui-monospace, monospace; margin-top: 4px; }
+    .note { margin-top: 32px; font-size: 12.5px; color: #7d8aa0; text-align: center; max-width: 680px; line-height: 1.6; }
+    .note code { color: #9db8dd; }
+  </style>
+</head>
+<body>
+  <nav>
+    <a href="#phase1">Phase 1 · Paris PMTiles</a>
+    <a href="#phase2">Phase 2 · COG streaming</a>
+    <a href="#viewer">Viewer (advanced)</a>
+  </nav>
+  <h1>cesium-pmtiles demos</h1>
+  <p class="subtitle">
+    Zero-backend CesiumJS streaming over plain HTTP Range requests, in two
+    phases. Start with Phase 1 (the original Paris PMTiles demo), then
+    Phase 2 (Cloud Optimized GeoTIFF streaming). Both phases share the same
+    full-page viewer; only the dataset parameters differ.
+  </p>
+  <div class="cards">
+    <a class="card" id="phase1" href="paris.html">
+      <span class="badge">PHASE 1</span>
+      <h2>Paris PMTiles — the original demo</h2>
+      <p>
+        The bundled offline Paris dataset (<code>examples/pmtiles_demo/</code>):
+        1 m terrain, 15 cm ortho imagery and 3D buildings, streamed by Range
+        from PMTiles archives — via the Service Worker (Mode A) or the direct
+        providers (Mode B). Everything on this page is PMTiles; there are no
+        COGs in Phase 1.
+      </p>
+      <div class="open">Open the Phase 1 page →</div>
+      <div class="url">/paris.html</div>
+    </a>
+    <a class="card" id="phase2" href="cog.html">
+      <span class="badge phase2">PHASE 2</span>
+      <h2>COG streaming gallery</h2>
+      <p>
+        Cloud Optimized GeoTIFFs streamed by Range, fetched directly by the
+        browser (no proxy): Sentinel-2 imagery (UTM, composed live from the
+        B04/B03/B02 uint16 bands or the single-file TCI) and the bundled
+        synthetic fixtures. Imagery and Float32 terrain only — COG mode has
+        no 3D buildings. (The Sentinel-2 tile covers Paris geographically;
+        it is still a COG, not Phase 1.)
+      </p>
+      <div class="open">Open the Phase 2 page →</div>
+      <div class="url">/cog.html</div>
+    </a>
+    <a class="card advanced" id="viewer" href="viewer.html">
+      <span class="badge advanced">ADVANCED</span>
+      <h2>Cesium viewer (shared by both phases)</h2>
+      <p>
+        One full-page viewer: with no parameters it is the Phase 1 Paris
+        PMTiles demo. Phase 1 parameters:
+        <code>?terrain=</code>, <code>?imagery=</code>, <code>?buildings=</code>,
+        <code>?buildingsMode=drape|solid|off</code>, <code>?sw=off</code> (force
+        direct providers). Phase 2 parameters: <code>?cog=</code>,
+        <code>?cogTerrain=</code>, <code>?cogRed/&amp;cogGreen/&amp;cogBlue/</code>,
+        <code>?cogStretch=</code> — see the User Guide §6. The viewer HUD shows
+        which phase the current parameters select.
+      </p>
+      <div class="open">Open the viewer →</div>
+      <div class="url">/viewer.html</div>
+    </a>
+  </div>
+  <p class="note">
+    Every dataset in this demo works on plain static hosting (GitHub Pages):
+    the browser fetches everything directly — Sentinel-2 from its
+    CORS-enabled bucket, the synthetic fixtures from <code>/cog/</code> on
+    this origin, and the Phase 1 PMTiles archives from <code>/data/</code>.
+    There is deliberately no proxy anywhere; remote COGs hosted on
+    CORS-less buckets (e.g. the public Copernicus/WorldCover buckets) are
+    therefore not linked as examples — host a CORS-enabled copy of such
+    COGs to view them (User Guide §6).
+  </p>
+</body>
 </html>

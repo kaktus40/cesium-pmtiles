@@ -5,3 +5,8 @@ dist/
 .env
 .env.*
 examples/cesium-demo/data/
+# Real public COGs downloaded locally for testing (Copernicus DEM /
+# ESA WorldCover): tens of MB each — keep them out of git (GitHub's
+# 100 MB per-file limit would reject the WorldCover tiles anyway).
+examples/COG/Copernicus_DSM_COG_*.tif
+examples/COG/ESA_WorldCover_*.tif

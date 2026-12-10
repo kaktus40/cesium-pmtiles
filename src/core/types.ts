@@ -1,3 +1,12 @@
+/**
+ * Shared types for PMTiles v3 archives and CesiumJS-facing dataset config.
+ *
+ * Units and invariants used across the core layer: byte offsets and tile
+ * counts are `bigint` (PMTiles stores 64-bit fields), zoom levels and tile
+ * coordinates are plain numbers, geographic bounds are degrees, and the
+ * `YScheme` discriminates XYZ (`y` from the north) from TMS (`y` from the
+ * south) tile addressing.
+ */
 export const enum Compression {
   Unknown = 0,
   None = 1,
@@ -6,6 +15,7 @@ export const enum Compression {
   Zstd = 4,
 }
 
+/** PMTiles tile content type codes stored in the archive header. */
 export const enum TileType {
   Custom = 0,
   Mvt = 1,
@@ -14,6 +24,11 @@ export const enum TileType {
   Webp = 4,
 }
 
+/**
+ * Parsed PMTiles v3 header. Offsets and lengths are `bigint` byte values,
+ * tile counts are `bigint`, zoom levels are numbers, and all geographic
+ * bounds/center coordinates are degrees (longitude then latitude).
+ */
 export interface PMTilesHeader {
   specVersion: number;
   rootDirOffset: bigint;
@@ -43,6 +58,11 @@ export interface PMTilesHeader {
   etag?: string;
 }
 
+/**
+ * One PMTiles directory entry: Hilbert `tileId` (`bigint`), payload
+ * `offset` (`bigint`, bytes), payload `length` (bytes), and `runLength`
+ * (number of consecutive tiles sharing this payload).
+ */
 export interface DirEntry {
   tileId: bigint;
   offset: bigint;
@@ -50,6 +70,11 @@ export interface DirEntry {
   runLength: number;
 }
 
+/**
+ * One shard row of a `.shards.json` manifest: numeric `index` (the value
+ * `x % shard_count` routes to), dataset `id`, archive `file`, and the
+ * optional addressed-tile count when published.
+ */
 export interface ShardEntry {
   index: number;
   id: string;
@@ -57,6 +82,12 @@ export interface ShardEntry {
   tiles?: number;
 }
 
+/**
+ * Parsed `<stem>.shards.json` sharding manifest. Tiles route to shard
+ * `x % shard_count`; `metadata_shard` indexes the shard holding
+ * `tileset.json`/metadata, and the optional `meta_sqlite` / `meta_dir` /
+ * `tileset_json` fields point at 3D Tiles subtileset metadata sources.
+ */
 export interface ShardsManifest {
   version: number;
   dataset: string;
@@ -70,6 +101,11 @@ export interface ShardsManifest {
   shards: ShardEntry[];
 }
 
+/**
+ * A fetched (still possibly compressed) tile payload: raw `data` bytes,
+ * the PMTiles content `tileType` and `tileCompression` enums, whether the
+ * bytes needed gzip decompression (`isGzipped`), and the source `etag`.
+ */
 export interface TileResponse {
   data: ArrayBuffer;
   tileType: TileType;
@@ -78,6 +114,10 @@ export interface TileResponse {
   etag?: string;
 }
 
+/**
+ * Cumulative source counters. `bytesTransferred` is in bytes; cache hits /
+ * misses count decoded leaf-directory lookups for `PMTilesArchive`.
+ */
 export interface SourceStats {
   rangeRequests: number;
   bytesTransferred: number;
@@ -86,17 +126,40 @@ export interface SourceStats {
   leafCacheMisses: number;
 }
 
+/**
+ * Tile Y-axis convention: `'xyz'` counts rows from the north (Web-Mercator
+ * tiling) while `'tms'` counts from the south (Cesium terrain/layer.json).
+ */
 export type YScheme = 'tms' | 'xyz';
 
+/**
+ * Logical tile payload format used for content-type mapping and for
+ * inferring the default Y scheme (terrain defaults to TMS, the rest XYZ).
+ */
 export type TileFormat = 'terrain' | 'webp' | 'png' | 'jpeg' | 'glb' | 'mvt';
 
+/**
+ * Async decompressor signature: compressed bytes in, decompressed bytes
+ * out. Used as a fallback where `DecompressionStream('gzip')` is absent.
+ */
 export type DecompressFn = (data: Uint8Array) => Promise<Uint8Array>;
 
+/**
+ * Per-request options for a ranged fetch: an `etag` precondition
+ * (`If-None-Match`) and an optional `AbortSignal` (milliseconds-free,
+ * standard fetch cancellation semantics).
+ */
 export interface RangeFetchOptions {
   etag?: string;
   signal?: AbortSignal;
 }
 
+/**
+ * Result of a successful ranged fetch: the `data` bytes (exactly the
+ * requested inclusive range), the response `etag` when sent, the known
+ * total file size in bytes when the server reported it, and the HTTP
+ * `status` (normally 206).
+ */
 export interface RangeFetchResult {
   data: ArrayBuffer;
   etag?: string;
@@ -104,6 +167,11 @@ export interface RangeFetchResult {
   status: number;
 }
 
+/**
+ * Adapter contract for resolving a 3D Tiles subtileset URI from an
+ * HTTP-Range-accessible SQLite database (`meta_sqlite`). Implementations
+ * must return raw bytes or text, or `null` when the URI is absent.
+ */
 export interface SqliteRangeAdapter {
   /**
    * Resolve a 3D Tiles subtileset URI (e.g. "sub/tile_123.json") from an
@@ -112,6 +180,11 @@ export interface SqliteRangeAdapter {
   querySubtileset(sqliteUrl: string, uri: string): Promise<Uint8Array | string | null>;
 }
 
+/**
+ * Configuration of one PMTiles dataset, shared by the direct providers
+ * and the Service Worker. `url` points at a `.pmtiles` archive or a
+ * `.shards.json` manifest; remaining fields are documented per member.
+ */
 export interface DatasetConfig {
   /** URL to a `.pmtiles` archive or `.shards.json` manifest. */
   url: string;

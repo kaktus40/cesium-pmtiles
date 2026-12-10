@@ -1,0 +1,432 @@
+/**
+ * @module cesium/cog-imagery-provider
+ *
+ * Purpose:
+ *   CesiumJS ImageryProvider that streams imagery directly from Cloud
+ *   Optimized GeoTIFFs (COGs) via HTTP Range requests — no backend, no
+ *   pre-tiled PNG/WebP pyramid required. Two modes:
+ *   1. Single COG (`url`): 8-bit or 16-bit RGB, grayscale or paletted
+ *      imagery, in EPSG:4326 or a projected CRS (e.g. an 8-bit true-colour
+ *      Sentinel-2 `TCI.tif` in UTM).
+ *   2. Three single-band COGs (`redUrl`/`greenUrl`/`blueUrl`): natural-colour
+ *      composites from separate bands — the Sentinel-2 L2A way to get real
+ *      satellite colour (B04/B03/B02 uint16 reflectance, stretched with
+ *      `uint16StretchMax`).
+ *
+ * Data flow:
+ *   1. Constructor records the URL(s); `init()` reads TIFF/GeoKey metadata
+ *      via Range (see `readCogMetadata`) and tightens `rectangle` to the
+ *      COG's longitude/latitude bounds.
+ *   2. `requestImage(x, y, level)` converts every output pixel
+ *      WebMercator -> lon/lat -> native CRS (UTM metres for Sentinel-2),
+ *      picks the matching COG overview, fetches only the overlapping
+ *      internal COG tiles via Range, and bilinearly resamples them into an
+ *      ImageBitmap (see `cog-rasterizer.ts`).
+ *
+ * Key design decisions / invariants:
+ *   - Zero external dependency: COG decoding is pure TypeScript in
+ *     `src/core/` (no GDAL-WASM/titiler backend). Compressions: None (1),
+ *     LZW (5), Deflate (8), PackBits (32773); predictors 1/2/3.
+ *   - Projected COGs are fully reprojected per pixel (transverse Mercator
+ *     math in `cog-projection.ts`); the COG overview with the coarsest pixel
+ *     size still meeting the request resolution is streamed.
+ *   - All three band COGs must share grid, extent and CRS (true for
+ *     Sentinel-2 band COGs of one acquisition); mismatch is a hard error.
+ */
+
+import { readCogMetadata } from '../core/cog-decoder';
+import {
+  getCogCrs,
+  getCogLonLatBounds,
+  selectOverviewByNativePixelSize,
+} from '../core/cog-geo';
+import { projectLonLat } from '../core/cog-projection';
+import { TiffMetadata } from '../core/cog-types';
+import { RangeFetcher } from '../core/range-fetcher';
+import {
+  CogTileSampleCache,
+  RasterSourceSpec,
+  composeRasterTile,
+  loadSourceTiles,
+  prepareRasterSource,
+} from './cog-rasterizer';
+
+/**
+ * Options for constructing a CogImageryProvider. Provide either `url`
+ * (single COG) or all of `redUrl`/`greenUrl`/`blueUrl` (band composite).
+ */
+export interface CogImageryProviderOptions {
+  /** URL of a single imagery COG (.tif/.cog.tif): 8/16-bit RGB, gray or palette. */
+  url?: string;
+  /** Red band COG URL (single-band COGs; use with greenUrl/blueUrl). */
+  redUrl?: string;
+  /** Green band COG URL (single-band COGs; use with redUrl/blueUrl). */
+  greenUrl?: string;
+  /** Blue band COG URL (single-band COGs; use with redUrl/greenUrl). */
+  blueUrl?: string;
+  /**
+   * Stretch ceiling for 16-bit samples: the sample value mapped to 255
+   * (default 65535 = full range). For Sentinel-2 reflectance bands (values
+   * up to ~10000 for reflectance 1.0) use ~2000-3000 for natural colours.
+   */
+  uint16StretchMax?: number;
+  /** Cesium namespace (e.g. `import * as Cesium from 'cesium'`). */
+  cesium: any;
+  /** RangeFetcher instance for HTTP Range requests. */
+  rangeFetcher: RangeFetcher;
+  /** Minimum zoom level (default: 0). */
+  minimumLevel?: number;
+  /** Maximum zoom level (default: 18). */
+  maximumLevel?: number;
+  /** Tile width in pixels (default: 256). */
+  tileWidth?: number;
+  /** Tile height in pixels (default: 256). */
+  tileHeight?: number;
+  /** Optional rectangle to clamp imagery (west, south, east, north in degrees). */
+  rectangle?: { west: number; south: number; east: number; north: number };
+}
+
+/**
+ * Direct CesiumJS ImageryProvider backed by one COG, or by three
+ * single-band COGs composed as natural colour.
+ *
+ * Usage examples:
+ * ```ts
+ * import { CogImageryProvider } from 'cesium-pmtiles';
+ * import { RangeFetcher } from 'cesium-pmtiles/core';
+ *
+ * // Single imagery COG (any supported CRS, e.g. Sentinel-2 TCI in UTM):
+ * const fetcher = new RangeFetcher();
+ * const provider = new CogImageryProvider({
+ *   url: './data/ortho.cog.tif',
+ *   cesium: Cesium,
+ *   rangeFetcher: fetcher,
+ * });
+ *
+ * // Sentinel-2 natural colour from separate bands (reflectance x10000,
+ * // stretched so reflectance 0.3 renders as white):
+ * const s2 = new CogImageryProvider({
+ *   redUrl: 'https://…/S2B_…/B04.tif',
+ *   greenUrl: 'https://…/S2B_…/B03.tif',
+ *   blueUrl: 'https://…/S2B_…/B02.tif',
+ *   uint16StretchMax: 3000,
+ *   cesium: Cesium,
+ *   rangeFetcher: fetcher,
+ * });
+ * viewer.imageryLayers.addImageryProvider(s2);
+ * ```
+ */
+export class CogImageryProvider {
+  /** Primary COG URL (the single COG, or the red band in bands mode). */
+  readonly url: string;
+  /** Band COG URLs in bands mode; `undefined` in single mode. */
+  readonly redUrl?: string;
+  readonly greenUrl?: string;
+  readonly blueUrl?: string;
+  /** 'single' = one COG; 'bands' = red/green/blue single-band COGs. */
+  readonly mode: 'single' | 'bands';
+  /** Stretch ceiling for 16-bit samples (see options). */
+  readonly uint16StretchMax: number;
+  readonly cesium: any;
+  readonly rangeFetcher: RangeFetcher;
+  readonly minimumLevel: number;
+  readonly maximumLevel: number;
+  readonly tileWidth: number;
+  readonly tileHeight: number;
+  /**
+   * Coverage rectangle as a `Cesium.Rectangle` (radians) — **required by
+   * Cesium** (ImageryLayer intersects it with tile rectangles). Defaults to
+   * the full WebMercator scheme rectangle, then tightens to the COG's
+   * lon/lat bounds once metadata is loaded (unless the user supplied an
+   * explicit `rectangle` option, in degrees).
+   */
+  rectangle: any;
+  /** User-supplied fallback extent in degrees, for pixel mapping only. */
+  private readonly _rectangleDegrees:
+    | { west: number; south: number; east: number; north: number }
+    | undefined;
+  /**
+   * WebMercator tiling scheme — **required by Cesium**: `ImageryLayer`
+   * creation calls `provider.tilingScheme.tileXYToRectangle(...)`.
+   */
+  readonly tilingScheme: any;
+  readonly hasAlphaChannel = true;
+  readonly errorEvent: any;
+  ready = false; // becomes true after init()
+  readonly readyPromise: Promise<boolean>;
+
+  private _metadata: TiffMetadata | null = null;
+  private _bandMetadatas: TiffMetadata[] | null = null;
+  private _initialized = false;
+  private readonly _tileCache: CogTileSampleCache;
+
+  constructor(options: CogImageryProviderOptions) {
+    const hasBands =
+      options.redUrl !== undefined || options.greenUrl !== undefined || options.blueUrl !== undefined;
+    if (hasBands) {
+      if (!options.redUrl || !options.greenUrl || !options.blueUrl) {
+        throw new Error(
+          'CogImageryProvider: bands mode requires all of redUrl, greenUrl and blueUrl.',
+        );
+      }
+      if (options.url) {
+        throw new Error(
+          'CogImageryProvider: provide either `url` (single COG) or the three band URLs, not both.',
+        );
+      }
+      this.mode = 'bands';
+      this.redUrl = options.redUrl;
+      this.greenUrl = options.greenUrl;
+      this.blueUrl = options.blueUrl;
+      this.url = options.redUrl;
+    } else {
+      if (!options.url) {
+        throw new Error(
+          'CogImageryProvider: provide `url` (single COG) or redUrl/greenUrl/blueUrl (bands mode).',
+        );
+      }
+      this.mode = 'single';
+      this.url = options.url;
+    }
+    this.uint16StretchMax = options.uint16StretchMax ?? 65535;
+    this.cesium = options.cesium;
+    this.rangeFetcher = options.rangeFetcher;
+    this.minimumLevel = options.minimumLevel ?? 0;
+    this.maximumLevel = options.maximumLevel ?? 18;
+    this.tileWidth = options.tileWidth ?? 256;
+    this.tileHeight = options.tileHeight ?? 256;
+    this.tilingScheme = new this.cesium.WebMercatorTilingScheme();
+    this._rectangleDegrees = options.rectangle;
+    this.rectangle = options.rectangle
+      ? this.cesium.Rectangle.fromDegrees(
+          options.rectangle.west,
+          options.rectangle.south,
+          options.rectangle.east,
+          options.rectangle.north,
+        )
+      : this.tilingScheme.rectangle;
+    this.errorEvent = new this.cesium.Event();
+    this._tileCache = new CogTileSampleCache(this.rangeFetcher);
+
+    this.readyPromise = this.init().then(() => true);
+  }
+
+  /**
+   * Asynchronously reads COG header(s) + GeoKeys to discover layout, CRS and
+   * extent. Must complete (await `readyPromise`) before requesting images.
+   * In bands mode this also validates that all three COGs share one grid.
+   */
+  private async init(): Promise<void> {
+    if (this._initialized) return;
+
+    let primary: TiffMetadata;
+    if (this.mode === 'bands') {
+      const urls = [this.redUrl as string, this.greenUrl as string, this.blueUrl as string];
+      this._bandMetadatas = await Promise.all(
+        urls.map((u) => readCogMetadata(u, this.rangeFetcher)),
+      );
+      const [red, green, blue] = this._bandMetadatas as TiffMetadata[];
+      primary = red as TiffMetadata;
+      for (const [label, meta] of [['B03/green', green], ['B02/blue', blue]] as const) {
+        const m = meta as TiffMetadata;
+        if (m.samplesPerPixel !== 1) {
+          throw new Error(
+            `CogImageryProvider: band COG (${label}) must be single-band, got ${m.samplesPerPixel} samples per pixel.`,
+          );
+        }
+        if (
+          m.width !== primary.width ||
+          m.height !== primary.height ||
+          !m.origin ||
+          !m.pixelScale ||
+          Math.abs((m.origin.lon ?? 0) - (primary.origin?.lon ?? 0)) > 1e-6 ||
+          Math.abs((m.origin.lat ?? 0) - (primary.origin?.lat ?? 0)) > 1e-6 ||
+          Math.abs((m.pixelScale.x ?? 0) - (primary.pixelScale?.x ?? 0)) > 1e-9 ||
+          Math.abs((m.pixelScale.y ?? 0) - (primary.pixelScale?.y ?? 0)) > 1e-9
+        ) {
+          throw new Error(
+            `CogImageryProvider: band COGs must share dimensions, origin and pixel size ` +
+              `(Sentinel-2 bands of one acquisition do); the ${label} COG differs from the red band.`,
+          );
+        }
+        const a = getCogCrs(primary);
+        const b = getCogCrs(m);
+        if (a.kind !== b.kind || a.epsg !== b.epsg) {
+          throw new Error(
+            `CogImageryProvider: band COGs must share one CRS (red: EPSG:${a.epsg ?? '?'}, ${label}: EPSG:${b.epsg ?? '?'}).`,
+          );
+        }
+      }
+    } else {
+      primary = await readCogMetadata(this.url, this.rangeFetcher);
+    }
+    this._metadata = primary;
+
+    if (getCogCrs(primary).kind === 'unsupported') {
+      const epsg = getCogCrs(primary).epsg;
+      throw new Error(
+        `CogImageryProvider: unsupported COG coordinate reference system` +
+          (epsg !== undefined ? ` (EPSG:${epsg})` : '') +
+          '. Supported: EPSG:4326, UTM (EPSG:326xx/327xx), EPSG:3857, explicit transverse Mercator GeoKeys.',
+      );
+    }
+
+    this._initialized = true;
+    this.ready = true;
+    // Tighten the coverage rectangle to the COG bounds (unless the user
+    // supplied an explicit rectangle), so Cesium only builds tile skeletons
+    // where the COG actually has data. Latitudes are clamped to the
+    // WebMercator limit (±85.0511°) of the tiling scheme.
+    if (!this._rectangleDegrees) {
+      const bounds = getCogLonLatBounds(primary);
+      if (bounds) {
+        const maxLat = 85.05112878;
+        this.rectangle = this.cesium.Rectangle.fromDegrees(
+          bounds.west,
+          Math.max(bounds.south, -maxLat),
+          bounds.east,
+          Math.min(bounds.north, maxLat),
+        );
+      }
+    }
+  }
+
+  /** Returns tile credits (none). */
+  getTileCredits(): any[] {
+    return [];
+  }
+
+  /** Cesium tile extent in degrees, via the WebMercator tiling scheme. */
+  private tileExtent(x: number, y: number, level: number): {
+    west: number;
+    south: number;
+    east: number;
+    north: number;
+  } {
+    const rectangle = this.tilingScheme.tileXYToRectangle(x, y, level);
+    const rad2deg = 180 / Math.PI;
+    return {
+      west: rectangle.west * rad2deg,
+      south: rectangle.south * rad2deg,
+      east: rectangle.east * rad2deg,
+      north: rectangle.north * rad2deg,
+    };
+  }
+
+  /**
+   * Target native pixel size (native units per pixel) for a Cesium zoom
+   * level, used to pick the COG overview: WebMercator ground resolution is
+   * 156543.03392 / 2^level metres per pixel at the equator.
+   */
+  private targetPixelSize(
+    crsKind: string,
+    level: number,
+    centerLatRad: number,
+  ): number {
+    const equatorMeters = 156543.03392 / 2 ** level;
+    if (crsKind === 'geographic') return equatorMeters / 111320;
+    if (crsKind === 'web-mercator') return equatorMeters;
+    return equatorMeters * Math.cos(centerLatRad); // projected metres (UTM)
+  }
+
+  /**
+   * Request one Cesium imagery tile: reproject its pixels into the COG's
+   * native CRS, stream the overlapping COG overview tiles via Range
+   * (cached), and return the resampled ImageBitmap.
+   */
+  async requestImage(
+    x: number,
+    y: number,
+    level: number,
+  ): Promise<ImageBitmap | undefined> {
+    if (!this._initialized) {
+      await this.readyPromise;
+    }
+    const primary = this._metadata;
+    if (!primary) {
+      console.warn('CogImageryProvider: COG metadata not yet loaded');
+      return undefined;
+    }
+    const crs = getCogCrs(primary);
+    const extent = this.tileExtent(x, y, level);
+    const tw = this.tileWidth;
+    const th = this.tileHeight;
+
+    // Per-pixel native coordinates: longitude is linear across a
+    // WebMercator tile; latitude is linear in Mercator Y per row.
+    const mercY = (latDeg: number) =>
+      Math.log(Math.tan(Math.PI / 4 + (latDeg * Math.PI) / 360));
+    const mercNorth = mercY(extent.north);
+    const mercSouth = mercY(extent.south);
+    const nativeCoords = new Float32Array(tw * th * 2);
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (let row = 0; row < th; row++) {
+      const my = mercNorth + ((row + 0.5) / th) * (mercSouth - mercNorth);
+      const lat = ((2 * Math.atan(Math.exp(my)) - Math.PI / 2) * 180) / Math.PI;
+      for (let col = 0; col < tw; col++) {
+        const lon = extent.west + ((col + 0.5) / tw) * (extent.east - extent.west);
+        const native = projectLonLat(crs, lon, lat);
+        const i = (row * tw + col) * 2;
+        nativeCoords[i] = native.x;
+        nativeCoords[i + 1] = native.y;
+        if (native.x < minX) minX = native.x;
+        if (native.x > maxX) maxX = native.x;
+        if (native.y < minY) minY = native.y;
+        if (native.y > maxY) maxY = native.y;
+      }
+    }
+
+    const centerLatRad = (((extent.south + extent.north) / 2) * Math.PI) / 180;
+    const target = this.targetPixelSize(crs.kind, level, centerLatRad);
+    const schemeRect = this.tilingScheme.rectangle;
+    const fallbackBounds =
+      crs.kind === 'geographic'
+        ? (this._rectangleDegrees ?? {
+            west: (schemeRect.west * 180) / Math.PI,
+            south: (schemeRect.south * 180) / Math.PI,
+            east: (schemeRect.east * 180) / Math.PI,
+            north: (schemeRect.north * 180) / Math.PI,
+          })
+        : undefined;
+
+    const specs: RasterSourceSpec[] =
+      this.mode === 'bands' && this._bandMetadatas
+        ? (this._bandMetadatas.map((metadata, i) => ({
+            url: [this.redUrl, this.greenUrl, this.blueUrl][i] as string,
+            metadata,
+            overview: selectOverviewByNativePixelSize(metadata, target),
+          })) as RasterSourceSpec[])
+        : [
+            {
+              url: this.url,
+              metadata: primary,
+              overview: selectOverviewByNativePixelSize(primary, target),
+              fallbackBounds,
+            },
+          ];
+    const sources = specs.map((s) => prepareRasterSource(s));
+
+    try {
+      await Promise.all(
+        sources.map((s) => loadSourceTiles(this._tileCache, s, { minX, minY, maxX, maxY })),
+      );
+    } catch (err) {
+      // Partial tiles render transparent where missing (previous behaviour:
+      // warn per tile, keep going). Log once per request instead of per tile.
+      console.warn('CogImageryProvider: some COG tiles failed to load:', err);
+    }
+
+    const rgba = composeRasterTile({
+      sources,
+      mode: this.mode,
+      nativeCoords,
+      outputWidth: tw,
+      outputHeight: th,
+      uint16StretchMax: this.uint16StretchMax,
+    });
+    return createImageBitmap(new ImageData(rgba, tw, th));
+  }
+}

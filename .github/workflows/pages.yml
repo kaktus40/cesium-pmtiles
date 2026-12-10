@@ -1,4 +1,4 @@
-name: Deploy Paris Demo to GitHub Pages
+name: Deploy cesium-pmtiles demos to GitHub Pages
 
 on:
   push:
@@ -32,8 +32,14 @@ jobs:
 
       - name: Assemble GitHub Pages site
         run: |
-          mkdir -p _site/dist _site/data _site/cesium
+          mkdir -p _site/dist _site/data _site/cesium _site/cog
           cp examples/cesium-demo/index.html _site/index.html
+          cp examples/cesium-demo/viewer.html _site/viewer.html
+          cp examples/cesium-demo/paris.html _site/paris.html
+          cp examples/cesium-demo/cog.html _site/cog.html
+          # Synthetic COG test fixtures for the gallery's local-dataset links
+          # (real public COGs are streamed remotely, never bundled).
+          cp examples/COG/test_*.tif _site/cog/
           cp dist/pmtiles-sw.js _site/pmtiles-sw.js
           cp -r dist/* _site/dist/
           cp -r examples/pmtiles_demo/* _site/data/

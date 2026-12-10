@@ -1,6 +1,19 @@
+/**
+ * Direct CesiumJS terrain provider for quantized-mesh PMTiles (Mode B).
+ *
+ * Cesium drives requests from its `GeographicTilingScheme`, whose tile
+ * `y` is TMS-oriented (origin at the south); this provider converts to the
+ * dataset's stored scheme, fetches the `.terrain` payload through
+ * `ShardedPMTilesSource`, and decodes it with `decodeQuantizedMesh`.
+ */
 import { decompressGzip, isGzipBytes, ShardedPMTilesSource, YScheme } from '../core';
 import { decodeQuantizedMesh } from './quantized-mesh';
 
+/**
+ * Options for the direct (Mode B) quantized-mesh terrain provider.
+ * `requestYScheme` defaults to `'tms'` because Cesium terrain requests
+ * use south-origin tile rows.
+ */
 export interface PMTilesTerrainProviderOptions {
   source: ShardedPMTilesSource;
   /** Cesium namespace (e.g. `import * as Cesium from 'cesium'`). */

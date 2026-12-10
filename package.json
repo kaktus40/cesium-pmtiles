@@ -1,7 +1,7 @@
 {
   "name": "cesium-pmtiles",
   "version": "0.3.1",
-  "description": "Zero-backend browser HTTP Range client for single and sharded PMTiles v3 archives with CesiumJS integration",
+  "description": "Zero-backend browser HTTP Range client for single and sharded PMTiles v3 archives and Cloud Optimized GeoTIFFs with CesiumJS integration",
   "author": "Farouk Abdou",
   "license": "MIT",
   "repository": {
@@ -23,6 +23,8 @@
     "3d-tiles",
     "quantized-mesh",
     "terrain",
+    "cog",
+    "geotiff",
     "gis"
   ],
   "type": "module",

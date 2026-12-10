@@ -1,3 +1,12 @@
+/**
+ * Single-archive PMTiles v3 reader.
+ *
+ * Parses the fixed 127-byte header (all section offsets/lengths are
+ * little-endian `bigint` byte values), walks the root directory and leaf
+ * directories to resolve Hilbert `tile_id`s to byte ranges, and returns
+ * tile payloads plus gzip-aware decompression. Sharding and Cesium
+ * adaptation live in `sharded-source.ts` / `src/cesium/*`.
+ */
 import { decompressBlock, isGzipBytes } from './gzip';
 import { PreconditionFailedError, RangeFetcher } from './range-fetcher';
 import {
@@ -15,6 +24,17 @@ const HEADER_SIZE = 127;
 const INITIAL_RANGE_BYTES = 16384n; // 16 KiB
 const DEFAULT_LEAF_CACHE_SIZE = 256;
 
+/**
+ * Parse the fixed 127-byte PMTiles v3 header from `buffer`.
+ *
+ * All offsets/lengths in the returned header are `bigint` byte values,
+ * bounds/center coordinates are degrees, and `etag` (the response ETag
+ * captured when the header bytes were fetched) is carried through so
+ * later ranged reads can precondition on the same file version.
+ *
+ * @throws if the buffer is shorter than 127 bytes, has bad magic, or a
+ *   spec version other than 3.
+ */
 export function parseHeader(buffer: ArrayBuffer, etag?: string): PMTilesHeader {
   if (buffer.byteLength < HEADER_SIZE) {
     throw new Error(`PMTiles header too short: ${buffer.byteLength} bytes (expected >= 127)`);
@@ -69,6 +89,14 @@ export function parseHeader(buffer: ArrayBuffer, etag?: string): PMTilesHeader {
   };
 }
 
+/**
+ * Deserialize a PMTiles directory (root or leaf) from its varint-encoded
+ * bytes into entries sorted by Hilbert `tile_id`.
+ *
+ * Each entry's `offset` is a `bigint` byte offset, `length` is in bytes,
+ * and `runLength` is a tile count (values > 1 mean consecutive tiles share
+ * this payload plus implicit followers handled by the caller).
+ */
 export function deserializeDirectory(buf: Uint8Array): DirEntry[] {
   const reader = new VarintReader(buf);
   const numEntries = reader.readNumber();
@@ -102,6 +130,13 @@ export function deserializeDirectory(buf: Uint8Array): DirEntry[] {
   return entries;
 }
 
+/**
+ * Binary-search directory `entries` for `tileId`.
+ *
+ * Returns the exact entry when present, otherwise the greatest entry with
+ * `tileId` below the request (the floor entry, used to check `runLength`
+ * coverage), or `null` when every entry is greater than `tileId`.
+ */
 export function findDirEntry(entries: DirEntry[], tileId: bigint): DirEntry | null {
   let lo = 0;
   let hi = entries.length - 1;
@@ -154,6 +189,11 @@ class LruCache<K, V> {
   }
 }
 
+/**
+ * Options for `PMTilesArchive`: an optional shared `RangeFetcher`,
+ * `leafCacheSize` (decoded leaf directories kept in memory, default 256),
+ * and an optional gzip fallback decompressor.
+ */
 export interface PMTilesArchiveOptions {
   fetcher?: RangeFetcher;
   leafCacheSize?: number;

@@ -1,10 +1,27 @@
+/**
+ * `pmtiles://` resource interceptor for CesiumJS (integration Mode B).
+ *
+ * Cesium's own `Cesium3DTileset`/`CesiumTerrainProvider` loaders fetch by
+ * URL, so this hook patches `Cesium.Resource` to resolve
+ * `pmtiles://<alias>/...` URLs (tileset JSON, subtilesets, `.glb`,
+ * `.terrain`) against registered `ShardedPMTilesSource`s — the same data
+ * as the Service Worker mode, without registering a Service Worker.
+ */
 import { decompressGzip, isGzipBytes, ShardedPMTilesSource, YScheme } from '../core';
 
+/**
+ * One `pmtiles://` registry entry: the dataset source plus the Y-axis
+ * convention (`'xyz'` or `'tms'`) used by incoming Cesium requests.
+ */
 export interface PMTilesRegistryEntry {
   source: ShardedPMTilesSource;
   requestYScheme?: YScheme;
 }
 
+/**
+ * Registry mapping a `pmtiles://<alias>` alias to either a bare
+ * `ShardedPMTilesSource` or a `PMTilesRegistryEntry` with request options.
+ */
 export type PMTilesRegistry = Map<string, PMTilesRegistryEntry | ShardedPMTilesSource>;
 
 const TILE_REGEX = /^(\d+)\/(\d+)\/(\d+)\.(terrain|webp|png|jpe?g|glb|pbf|mvt)$/i;

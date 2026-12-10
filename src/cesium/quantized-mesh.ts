@@ -1,3 +1,12 @@
+/**
+ * Pure decoder for Cesium `quantized-mesh-1.0` terrain tiles.
+ *
+ * Vertices are uint16 values in `[0, 32767]` with zig-zag delta encoding,
+ * indices use the "highest code" run-length scheme, and edge indices are
+ * stored in west/south/east/north order. This module only turns bytes into
+ * typed arrays; fetching and Cesium `TerrainData` construction stay in
+ * `terrain-provider.ts`.
+ */
 export interface DecodedQuantizedMesh {
   center: [number, number, number];
   minimumHeight: number;

@@ -1,3 +1,12 @@
+/**
+ * Service Worker router for PMTiles datasets (integration Mode A).
+ *
+ * Bundled as `pmtiles-sw.js`, this worker intercepts Cesium's tile and
+ * 3D Tiles requests under a configured scope prefix, resolves the dataset
+ * alias, and answers by HTTP Range reads against the registered shards
+ * with the correct terrain/imagery/model content types. The page-side
+ * providers remain the fallback when no Service Worker is registered.
+ */
 import {
   DatasetConfig,
   decompressGzip,
@@ -7,11 +16,22 @@ import {
   YScheme,
 } from '../core';
 
+/**
+ * Dataset configuration registered with the Service Worker router: a
+ * normal `DatasetConfig` plus `requestYScheme`, the Y convention of the
+ * Cesium requests arriving at the worker (defaults: TMS for terrain,
+ * XYZ otherwise).
+ */
 export interface SwDatasetConfig extends DatasetConfig {
   /** Y-axis convention of incoming CesiumJS requests (defaults to 'tms' for terrain, 'xyz' otherwise). */
   requestYScheme?: YScheme;
 }
 
+/**
+ * Options for `PMTilesSwRouter`: the intercepted URL `prefix` (default
+ * `/__pmtiles__/`), the initial alias-to-dataset map, and an optional
+ * custom `fetch` implementation (used in tests).
+ */
 export interface PMTilesSwOptions {
   prefix?: string;
   datasets?: Record<string, SwDatasetConfig>;
@@ -38,6 +58,15 @@ function normalizeFormat(ext: string): TileFormat {
   return lower as TileFormat;
 }
 
+/**
+ * Service Worker-side router for PMTiles datasets (integration Mode A).
+ *
+ * Register one dataset per alias, then call `handleRequest(request)` for
+ * every intercepted fetch: tile requests `{z}/{x}/{y}.<ext>` and metadata
+ * resources are answered from the shards with the right content types,
+ * while non-matching requests return `null` for the worker to pass
+ * through to the network.
+ */
 export class PMTilesSwRouter {
   private prefix: string;
   private readonly sources = new Map<string, { source: ShardedPMTilesSource; requestYScheme?: YScheme }>();

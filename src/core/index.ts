@@ -1,3 +1,12 @@
+/**
+ * Core barrel for the framework-agnostic layer.
+ *
+ * Exports PMTiles v3 parsing/range fetching/shard routing plus the Phase 2
+ * COG stack (metadata, decompression, predictors, sampling, projection,
+ * georeferencing, resampling, decoding). No CesiumJS dependency lives here,
+ * so the same modules can run in workers, Node.js tests, or the Service
+ * Worker router.
+ */
 export * from './types';
 export * from './varint';
 export * from './hilbert';
@@ -6,3 +15,12 @@ export * from './range-fetcher';
 export * from './archive';
 export * from './subtileset-resolver';
 export * from './sharded-source';
+export * from './cog-types';
+export * from './cog-ifd';
+export * from './cog-decompress';
+export * from './cog-predictor';
+export * from './cog-samples';
+export * from './cog-projection';
+export * from './cog-geo';
+export * from './cog-resample';
+export * from './cog-decoder';

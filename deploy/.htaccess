@@ -1,4 +1,4 @@
-# Apache / o2switch static hosting configuration for PMTiles v3 & Shards
+# Apache / o2switch static hosting configuration for PMTiles v3, shards & COGs (.tif)
 
 <IfModule mod_headers.c>
     # Allow cross-origin HTTP Range requests from CesiumJS web apps
@@ -24,7 +24,7 @@
     AddType application/json .json
 </IfModule>
 
-<FilesMatch "\.(pmtiles|sqlite)$">
+<FilesMatch "\.(pmtiles|sqlite|tif)$">
     SetEnv no-gzip 1
     <IfModule mod_headers.c>
         Header set Cache-Control "public, max-age=86400"

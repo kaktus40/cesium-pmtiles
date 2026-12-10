@@ -1,3 +1,12 @@
+/**
+ * Unified PMTiles source for single archives and sharded datasets.
+ *
+ * A `<stem>.shards.json` manifest describes several `.pmtiles` shards; a
+ * tile at column `x` is routed to shard `x % shard_count`. This module
+ * hides that routing (and XYZ/TMS Y-scheme conversion) behind the same
+ * `getTile(z, x, y)` surface used for a single archive, and is the data
+ * source consumed by both the Cesium providers and the Service Worker.
+ */
 import { PMTilesArchive } from './archive';
 import { flipY, zxyToTileId } from './hilbert';
 import { RangeFetcher } from './range-fetcher';
@@ -33,6 +42,10 @@ function inferDefaultYScheme(config: DatasetConfig): YScheme {
   return 'xyz';
 }
 
+/**
+ * Options for `ShardedPMTilesSource`: inject a shared `RangeFetcher`
+ * and/or a custom `fetch` implementation (used by tests and workers).
+ */
 export interface ShardedSourceOptions {
   fetcher?: RangeFetcher;
   fetchImpl?: typeof fetch;

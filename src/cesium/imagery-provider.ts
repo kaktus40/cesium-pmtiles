@@ -1,5 +1,20 @@
+/**
+ * Direct CesiumJS imagery provider backed by PMTiles (integration Mode B).
+ *
+ * Unlike the Service Worker mode, Cesium calls `requestImage` on this
+ * object and it fetches/decodes the exact tile through
+ * `ShardedPMTilesSource`, so no SW registration or `pmtiles://` URL
+ * rewriting is involved. Handles XYZ vs TMS request Y conventions.
+ */
 import { ShardedPMTilesSource, YScheme } from '../core';
 
+/**
+ * Options for the direct (Mode B) PMTiles imagery provider.
+ *
+ * `tileWidth`/`tileHeight` are in pixels, `minimumLevel`/`maximumLevel`
+ * are zoom levels, and `requestYScheme` states whether Cesium tile
+ * requests use XYZ or TMS `y` addressing.
+ */
 export interface PMTilesImageryProviderOptions {
   source: ShardedPMTilesSource;
   /** Cesium namespace (e.g. `import * as Cesium from 'cesium'`). */

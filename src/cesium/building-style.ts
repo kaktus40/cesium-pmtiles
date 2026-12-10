@@ -33,6 +33,10 @@ export interface BuildingStyleShaderOptions {
   highlightColor?: any;
 }
 
+/**
+ * Saved hover-highlight state: the picked feature and its original Cesium
+ * `Color`, so `clearHoverHighlight` can restore it exactly.
+ */
 export interface BuildingHoverState {
   /** The currently highlighted feature. */
   feature: any;
@@ -40,6 +44,10 @@ export interface BuildingHoverState {
   color: any;
 }
 
+/**
+ * Result of `createBuildingStyleShader`: the Cesium style/shader pair plus
+ * runtime helpers to control draping alpha and hover highlighting.
+ */
 export interface BuildingStyleShaderResult {
   /** Cesium3DTileStyle applying a height-based gradient (and COLOR_0 when present). */
   style: any;

@@ -1,9 +1,25 @@
+/**
+ * Bounded HTTP Range fetcher shared by every archive/COG reader.
+ *
+ * Design invariants: only `206 Partial Content` responses are accepted for
+ * ranged reads (a `200` means the server ignored `Range` and would force a
+ * full download, so it is rejected), `ETag`/`If-None-Match` protects against
+ * a file changing between the header read and tile reads, concurrency is
+ * capped to avoid exhausting browser sockets, and transient failures are
+ * retried with backoff. Byte offsets are `bigint` at the API boundary.
+ */
 import { RangeFetchOptions, RangeFetchResult } from './types';
 
 const MAX_NON_RANGE_BYTES = 10 * 1024 * 1024; // 10 MiB
 const MAX_RETRIES = 2;
 const BASE_BACKOFF_MS = 150;
 
+/**
+ * Thrown when a server ignores the `Range` header and answers `200 OK`
+ * with the whole file. Accepting it would silently download entire
+ * archives/COGs, so the fetch is aborted instead. `contentLength` is the
+ * response `Content-Length` in bytes when known.
+ */
 export class RangeNotSupportedError extends Error {
   constructor(url: string, contentLength: number | null) {
     super(
@@ -15,6 +31,11 @@ export class RangeNotSupportedError extends Error {
   }
 }
 
+/**
+ * Thrown on HTTP `412 Precondition Failed`: the `ETag` of a ranged read no
+ * longer matches the version the header/directory was parsed from, i.e.
+ * the underlying file changed on the server mid-session.
+ */
 export class PreconditionFailedError extends Error {
   constructor(url: string) {
     super(`ETag mismatch (412 Precondition Failed) for ${url}`);
@@ -22,6 +43,10 @@ export class PreconditionFailedError extends Error {
   }
 }
 
+/**
+ * Thrown for unexpected HTTP error statuses on a ranged fetch.
+ * `status` is the numeric HTTP status code.
+ */
 export class HttpStatusError extends Error {
   constructor(
     public readonly status: number,
@@ -53,6 +78,14 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * Bounded HTTP Range fetcher with in-flight request coalescing, bounded
+ * concurrency (default 6), and backoff retries on transient statuses.
+ *
+ * Byte ranges are inclusive `[start, end]` `bigint` byte offsets. By
+ * default only `206 Partial Content` is accepted for ranged reads;
+ * `fetchRange` resolves to `null` for a clean `416` past-end-of-file.
+ */
 export class RangeFetcher {
   private readonly inFlight = new Map<string, Promise<RangeFetchResult | null>>();
   private readonly queue: Array<{

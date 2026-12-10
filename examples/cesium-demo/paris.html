@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<!--
+  Phase 1 page — Paris PMTiles demo: preset links to the Cesium viewer
+  (viewer.html) for the original Phase 1 demo only. Every link here streams
+  the bundled Paris PMTiles dataset (`examples/pmtiles_demo/`: 1 m terrain,
+  15 cm ortho imagery, 3D buildings) by HTTP Range. There are deliberately
+  NO COG links on this page: COG streaming (Sentinel-2, synthetic fixtures)
+  is Phase 2 and lives on cog.html.
+  Clicking a link opens the viewer full page — no iframe embedding, no
+  copy-paste of long URLs.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Phase 1 — Paris PMTiles demo — cesium-pmtiles</title>
+  <style>
+    html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; background: #111; color: #eee; }
+    body { display: flex; flex-direction: column; }
+    header { padding: 12px; background: #1b1b1f; border-bottom: 1px solid #333; }
+    h1 { font-size: 16px; margin: 0 0 4px; font-weight: 600; }
+    h2 { font-size: 13px; margin: 14px 0 6px; font-weight: 600; color: #9db8dd; }
+    p.intro { margin: 0 0 4px; font-size: 13px; color: #c9d1d9; max-width: 860px; line-height: 1.55; }
+    .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .chip {
+      color: #cfe3ff; text-decoration: none; border: 1px solid #3a4a63;
+      padding: 6px 12px; border-radius: 999px; font-size: 13px; background: #16202e;
+    }
+    .chip:hover { background: #1f2f47; }
+    .spacer { flex: 1; }
+    .page-link { color: #9db8dd; font-size: 13px; }
+    .note { margin-top: 12px; font-size: 12px; color: #9aa3ad; max-width: 860px; line-height: 1.55; }
+    .note code { color: #9db8dd; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="row">
+      <h1 style="margin-right:auto">Phase 1 — Paris PMTiles demo</h1>
+      <a class="page-link" href="index.html">Demo index</a>
+      <a class="page-link" href="cog.html">Continue to Phase 2 · COG →</a>
+    </div>
+    <p class="intro">
+      The original Phase 1 demo, entirely offline: the bundled Paris dataset
+      (<code>examples/pmtiles_demo/</code>) — 1 m terrain, 15 cm ortho imagery
+      and 3D buildings — streamed by HTTP Range from PMTiles archives.
+      Pick an integration mode below, then use the in-viewer controls to
+      toggle buildings and draping. COG datasets are Phase 2 (<a class="page-link" href="cog.html">cog.html</a>).
+    </p>
+
+    <h2>Integration modes (same dataset, two delivery paths)</h2>
+    <div class="row">
+      <a class="chip" href="viewer.html"
+         title="Default: Mode A — a Service Worker serves the PMTiles tiles through virtual URLs; falls back to Mode B if the Service Worker is unavailable">Paris PMTiles — Service Worker (default)</a>
+      <a class="chip" href="viewer.html?sw=off"
+         title="Mode B — direct PMTiles providers fetch the archives by Range in the page; compare request patterns in DevTools → Network">Paris PMTiles — Direct Providers (?sw=off)</a>
+    </div>
+
+    <h2>Buildings variants (in-viewer appearance presets)</h2>
+    <div class="row">
+      <a class="chip" href="viewer.html?buildingsMode=drape"
+         title="Runtime-draped ortho imagery over the 3D buildings (default appearance)">Buildings: runtime drape</a>
+      <a class="chip" href="viewer.html?buildingsMode=solid"
+         title="Solid colours from height + COLOR_0 attributes, no draped imagery">Buildings: solid colour</a>
+      <a class="chip" href="viewer.html?buildingsMode=off"
+         title="Terrain and ortho imagery only, buildings tileset not loaded">Buildings: off (terrain + imagery)</a>
+    </div>
+
+    <div class="note">
+      Parameters combine freely (e.g. <code>?sw=off&amp;buildingsMode=solid</code>).
+      Custom PMTiles datasets can be passed with <code>?terrain=</code>,
+      <code>?imagery=</code> and <code>?buildings=</code> — see the User Guide.
+      Fully offline: no network access beyond this same origin is needed.
+    </div>
+  </header>
+</body>
+</html>

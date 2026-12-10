@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<!--
+  Phase 2 page — COG streaming gallery: preset links to the Cesium viewer
+  (viewer.html) for Cloud Optimized GeoTIFF datasets only. Every link here
+  streams COGs by HTTP Range (imagery and/or Float32 terrain) fetched by the
+  browser DIRECTLY from their origin — there is intentionally no proxy
+  anywhere in this demo, so these very links work unchanged on static
+  hosting (GitHub Pages). Only CORS-enabled or same-origin datasets are
+  shipped: Sentinel-2 (bucket serves `Access-Control-Allow-Origin: *`) and
+  the bundled synthetic fixtures (same-origin `/cog/` files).
+  There are deliberately NO PMTiles links on this page: the Paris PMTiles
+  demo is Phase 1 and lives on paris.html. Note that the Sentinel-2 tile
+  covers Paris geographically — it is still a Phase 2 COG example, not the
+  Phase 1 PMTiles demo.
+  The Copernicus DEM / ESA WorldCover public pairs are NOT shipped here:
+  their buckets disable CORS, so a browser cannot read them without a
+  proxy — incompatible with static hosting. (The library supports those
+  COGs fine when they are hosted with CORS enabled or same-origin; see the
+  User Guide §6.) Clicking a link opens the viewer full page — no iframe
+  embedding, no copy-paste of long COG URLs.
+  COG mode has no 3D buildings dataset, so the viewer hides the
+  buildings/draping controls there.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Phase 2 — COG streaming gallery — cesium-pmtiles</title>
+  <style>
+    html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; background: #111; color: #eee; }
+    body { display: flex; flex-direction: column; }
+    header { padding: 12px; background: #1b1b1f; border-bottom: 1px solid #333; }
+    h1 { font-size: 16px; margin: 0 0 4px; font-weight: 600; }
+    h2 { font-size: 13px; margin: 14px 0 6px; font-weight: 600; color: #9db8dd; }
+    p.intro { margin: 0 0 4px; font-size: 13px; color: #c9d1d9; max-width: 860px; line-height: 1.55; }
+    .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .chip {
+      color: #cfe3ff; text-decoration: none; border: 1px solid #3a4a63;
+      padding: 6px 12px; border-radius: 999px; font-size: 13px; background: #16202e;
+    }
+    .chip:hover { background: #1f2f47; }
+    .spacer { flex: 1; }
+    .page-link { color: #9db8dd; font-size: 13px; }
+    .note { margin-top: 14px; font-size: 12px; color: #9aa3ad; max-width: 860px; line-height: 1.55; }
+    .note code { color: #9db8dd; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="row">
+      <h1 style="margin-right:auto">Phase 2 — COG streaming gallery</h1>
+      <a class="page-link" href="paris.html">← Phase 1 · Paris PMTiles</a>
+      <a class="page-link" href="index.html">Demo index</a>
+    </div>
+    <p class="intro">
+      Phase 2 streams Cloud Optimized GeoTIFFs directly by HTTP Range — no
+      backend and no proxy, so this page works identically on localhost and
+      on static hosting (GitHub Pages). Imagery is reprojected live from the
+      COG's native CRS (EPSG:4326, or UTM/Web-Mercator for projected COGs);
+      terrain COGs are Float32 DEMs in EPSG:4326. The Paris PMTiles demo is
+      Phase 1 (<a class="page-link" href="paris.html">paris.html</a>); the Sentinel-2
+      tile below covers Paris geographically but is a COG example, not Phase 1.
+    </p>
+
+    <h2>Satellite imagery — Sentinel-2 (UTM, reprojected live, CORS-enabled bucket)</h2>
+    <div class="row">
+      <a class="chip"
+         href="viewer.html?cogRed=https://sentinel-cogs.s3.us-west-2.amazonaws.com/sentinel-s2-l2a-cogs/31/U/DP/2024/8/S2B_31UDP_20240805_0_L2A/B04.tif&amp;cogGreen=https://sentinel-cogs.s3.us-west-2.amazonaws.com/sentinel-s2-l2a-cogs/31/U/DP/2024/8/S2B_31UDP_20240805_0_L2A/B03.tif&amp;cogBlue=https://sentinel-cogs.s3.us-west-2.amazonaws.com/sentinel-s2-l2a-cogs/31/U/DP/2024/8/S2B_31UDP_20240805_0_L2A/B02.tif&amp;cogStretch=3000"
+         title="Uint16 reflectance bands composed live as natural colour, stretch 3000 = reflectance 0.30 renders white (UTM tile south of Paris, 5 Aug 2024, 0% cloud)">Sentinel-2 bands B04/B03/B02 (natural colour)</a>
+      <a class="chip"
+         href="viewer.html?cog=https://sentinel-cogs.s3.us-west-2.amazonaws.com/sentinel-s2-l2a-cogs/31/U/DP/2024/8/S2B_31UDP_20240805_0_L2A/TCI.tif"
+         title="ESA-rendered true-colour TCI.tif, single 8-bit RGB file in UTM (same acquisition)">Sentinel-2 TCI (single file)</a>
+    </div>
+
+    <h2>Bundled offline fixtures</h2>
+    <div class="row">
+      <a class="chip"
+         href="viewer.html?cog=cog/test_imagery.cog.tif&amp;cogTerrain=cog/test_terrain.cog.tif"
+         title="Synthetic fixtures served locally under /cog/: gradient imagery draped on sine-wave terrain (×8 exaggeration), San Francisco extent. Works with no network access">Synthetic test COGs (local, offline)</a>
+    </div>
+
+    <div class="note">
+      Sentinel-2 streams directly from the browser (its bucket allows CORS, on
+      localhost and static hosting alike — this demo has no proxy by design).
+      Synthetic fixtures are same-origin files served from <code>/cog/</code>.
+      Remote Copernicus DEM / ESA WorldCover pairs are intentionally not
+      linked here: their public buckets disable CORS, so browsers cannot read
+      them without a proxy, which static hosting (GitHub Pages) cannot provide.
+      Host your own CORS-enabled copy of such COGs (or serve them same-origin)
+      and pass them as <code>?cog=</code> / <code>?cogTerrain=</code> — see the
+      User Guide §6. Custom COGs: <code>?cog=</code> (imagery),
+      <code>?cogTerrain=</code> (Float32 DEM, EPSG:4326) or
+      <code>?cogRed=&amp;cogGreen=&amp;cogBlue=</code> (three single-band COGs).
+    </div>
+  </header>
+</body>
+</html>

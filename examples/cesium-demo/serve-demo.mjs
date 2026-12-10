@@ -4,13 +4,21 @@ import { extname, join, resolve } from 'node:path';
 
 const args = process.argv.slice(2);
 const dataDirArgIdx = args.indexOf('--data-dir');
+const cogDirArgIdx = args.indexOf('--cog-dir');
 const repoRoot = resolve(import.meta.dirname, '../..');
 const dataDir = resolve(
   (dataDirArgIdx !== -1 ? args[dataDirArgIdx + 1] : undefined) ??
     process.env.PMTILES_DATA_DIR ??
     join(repoRoot, 'examples/pmtiles_demo'),
 );
-const port = Number(process.env.PORT ?? 8080);
+const cogDir = resolve(
+  (cogDirArgIdx !== -1 ? args[cogDirArgIdx + 1] : undefined) ??
+    process.env.PMTILES_COG_DIR ??
+    join(repoRoot, 'examples/COG'),
+);
+// Default port 18081 (8000-8081 are often taken by other local tooling);
+// override with the PORT environment variable.
+const port = Number(process.env.PORT ?? 18081);
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -19,6 +27,8 @@ const MIME_TYPES = {
   '.json': 'application/json; charset=utf-8',
   '.pmtiles': 'application/octet-stream',
   '.sqlite': 'application/octet-stream',
+  '.tif': 'image/tiff',
+  '.tiff': 'image/tiff',
   '.css': 'text/css; charset=utf-8',
   '.wasm': 'application/wasm',
   '.svg': 'image/svg+xml',
@@ -35,6 +45,16 @@ function resolveFilePath(urlPath) {
   if (urlPath === '/' || urlPath === '/index.html') {
     return join(import.meta.dirname, 'index.html');
   }
+  if (
+    urlPath === '/viewer.html' ||
+    urlPath === '/paris.html' ||
+    urlPath === '/cog.html'
+  ) {
+    // Cesium viewer itself plus the two phase preset pages linking to it:
+    // paris.html (Phase 1 — Paris PMTiles only) and cog.html (Phase 2 — COG
+    // streaming only). `/` above is the demo index presenting both phases.
+    return join(import.meta.dirname, urlPath.slice(1));
+  }
   if (urlPath === '/pmtiles-sw.js') {
     return join(repoRoot, 'dist/pmtiles-sw.js');
   }
@@ -47,10 +67,13 @@ function resolveFilePath(urlPath) {
   if (urlPath.startsWith('/data/')) {
     return join(dataDir, urlPath.slice('/data/'.length));
   }
+  if (urlPath.startsWith('/cog/')) {
+    return join(cogDir, urlPath.slice('/cog/'.length));
+  }
   return null;
 }
 
-const server = createServer((req, res) => {
+const server = createServer(async (req, res) => {
   const urlPath = decodeURIComponent((req.url ?? '/').split('?')[0]);
 
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -65,6 +88,10 @@ const server = createServer((req, res) => {
     return;
   }
 
+  // NOTE: deliberately no proxy endpoint. The demo must run unchanged on
+  // static hosting (GitHub Pages), so COGs are always fetched by the browser
+  // directly from their origin — shipped examples therefore only use
+  // CORS-enabled buckets (Sentinel-2) or same-origin files.
   const filePath = resolveFilePath(urlPath);
   if (!filePath) {
     res.writeHead(404);
@@ -128,7 +155,12 @@ const server = createServer((req, res) => {
 
 server.listen(port, '127.0.0.1', () => {
   console.log(`cesium-pmtiles demo available at http://localhost:${port}/ (or http://127.0.0.1:${port}/)`);
+  console.log(`  Demo index:              http://127.0.0.1:${port}/`);
+  console.log(`  Phase 1 (Paris PMTiles): http://127.0.0.1:${port}/paris.html`);
+  console.log(`  Phase 2 (COG gallery):   http://127.0.0.1:${port}/cog.html`);
+  console.log(`  Viewer (advanced):       http://127.0.0.1:${port}/viewer.html`);
   console.log(`Archives directory (/data/): ${dataDir}`);
+  console.log(`COG directory (/cog/): ${cogDir}`);
   if (!existsSync(join(cesiumBuildDir, 'Cesium.js'))) {
     console.warn(`Warning: Cesium build not found at ${cesiumBuildDir}. Install the 'cesium' package for the local/offline demo.`);
   }

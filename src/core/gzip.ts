@@ -1,3 +1,12 @@
+/**
+ * Gzip detection and decompression helpers.
+ *
+ * PMTiles directories/metadata may be gzip-compressed internally; this
+ * module sniffs the `0x1f 0x8b` magic bytes (so callers never need to trust
+ * a declared flag alone) and decompresses with the platform
+ * `DecompressionStream('gzip')` when available, falling back to a
+ * caller-supplied decompressor otherwise.
+ */
 import { Compression, DecompressFn } from './types';
 
 /**
