@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "dataset": "buildings_3dtiles",
+  "format": "pmtiles_v3",
+  "strategy": "tile_column_modulo",
+  "shard_count": 8,
+  "metadata_shard": 0,
+  "meta_sqlite": "buildings_3dtiles_meta.sqlite",
+  "meta_dir": "buildings_3dtiles_meta",
+  "tileset_json": "buildings_3dtiles_meta/tileset.json",
+  "shards": [
+    {
+      "index": 0,
+      "id": "buildings_3dtiles_p0",
+      "file": "buildings_3dtiles_p0.pmtiles",
+      "tiles": 10448
+    },
+    {
+      "index": 1,
+      "id": "buildings_3dtiles_p1",
+      "file": "buildings_3dtiles_p1.pmtiles",
+      "tiles": 10439
+    },
+    {
+      "index": 2,
+      "id": "buildings_3dtiles_p2",
+      "file": "buildings_3dtiles_p2.pmtiles",
+      "tiles": 10434
+    },
+    {
+      "index": 3,
+      "id": "buildings_3dtiles_p3",
+      "file": "buildings_3dtiles_p3.pmtiles",
+      "tiles": 10534
+    },
+    {
+      "index": 4,
+      "id": "buildings_3dtiles_p4",
+      "file": "buildings_3dtiles_p4.pmtiles",
+      "tiles": 10540
+    },
+    {
+      "index": 5,
+      "id": "buildings_3dtiles_p5",
+      "file": "buildings_3dtiles_p5.pmtiles",
+      "tiles": 10544
+    },
+    {
+      "index": 6,
+      "id": "buildings_3dtiles_p6",
+      "file": "buildings_3dtiles_p6.pmtiles",
+      "tiles": 10543
+    },
+    {
+      "index": 7,
+      "id": "buildings_3dtiles_p7",
+      "file": "buildings_3dtiles_p7.pmtiles",
+      "tiles": 10538
+    }
+  ]
+}

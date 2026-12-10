@@ -55,11 +55,48 @@ function sleep(ms: number): Promise<void> {
 
 export class RangeFetcher {
   private readonly inFlight = new Map<string, Promise<RangeFetchResult | null>>();
+  private readonly queue: Array<{
+    resolve: (value: RangeFetchResult | null) => void;
+    reject: (reason?: any) => void;
+    fn: () => Promise<RangeFetchResult | null>;
+  }> = [];
+  private activeCount = 0;
+  private readonly maxConcurrency: number;
 
-  constructor(private readonly fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis)) {}
+  constructor(
+    private readonly fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+    maxConcurrency = 6,
+  ) {
+    this.maxConcurrency = maxConcurrency;
+  }
+
+  private async runQueued(item: {
+    resolve: (value: RangeFetchResult | null) => void;
+    reject: (reason?: any) => void;
+    fn: () => Promise<RangeFetchResult | null>;
+  }): Promise<void> {
+    this.activeCount++;
+    try {
+      const result = await item.fn();
+      item.resolve(result);
+    } catch (err) {
+      item.reject(err);
+    } finally {
+      this.activeCount--;
+      this.processQueue();
+    }
+  }
+
+  private processQueue(): void {
+    while (this.activeCount < this.maxConcurrency && this.queue.length > 0) {
+      const item = this.queue.shift()!;
+      void this.runQueued(item);
+    }
+  }
 
   /**
    * Fetch an inclusive byte range `[start, end]` from `url` with in-flight coalescing,
+   * bounded concurrency to avoid exhausting browser sockets/memory,
    * 200 OK full-file abort protection, and exponential-backoff retries on 429/503.
    */
   fetchRange(
@@ -81,7 +118,18 @@ export class RangeFetcher {
       return existing;
     }
 
-    const promise = this.executeWithRetry(url, startNum, endNum, options).finally(() => {
+    const promise = new Promise<RangeFetchResult | null>((resolve, reject) => {
+      const item = {
+        resolve,
+        reject,
+        fn: () => this.executeWithRetry(url, startNum, endNum, options),
+      };
+      if (this.activeCount < this.maxConcurrency) {
+        void this.runQueued(item);
+      } else {
+        this.queue.push(item);
+      }
+    }).finally(() => {
       this.inFlight.delete(key);
     });
 

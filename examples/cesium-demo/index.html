@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>cesium-pmtiles — Paris Demo (Terrain + Imagery + 3D Tiles 1.1)</title>
+    <title>cesium-pmtiles — Local Demo (Terrain + Imagery + 3D Tiles 1.1)</title>
     <!--
       Air-gapped/local-first CesiumJS loading:
       - Serve Cesium Build assets at ./cesium/ (see serve-demo.mjs and GitHub Pages workflow).
@@ -119,15 +119,8 @@
   </head>
   <body>
     <div id="hud">
-      <div id="status">Initializing Paris demo (PMTiles HTTP Range)…</div>
+      <div id="status">Initializing demo (PMTiles HTTP Range)…</div>
       <div id="controls" hidden>
-        <label for="datasetPreset">
-          Dataset
-          <select id="datasetPreset">
-            <option value="demo">pmtiles_demo</option>
-            <option value="demo2">pmtiles_demo2</option>
-          </select>
-        </label>
         <button id="buildingsToggle" type="button" aria-pressed="true">Buildings: ON</button>
         <label for="buildingsMode">
           Mode
@@ -141,11 +134,17 @@
           <input id="drapeAlpha" type="range" min="0" max="1" step="0.05" value="1" />
           <span id="drapeAlphaValue">1.00</span>
         </label>
-        <button id="drapeToggle" type="button" aria-pressed="true">Drapage: ON</button>
+        <label id="drapingLevelLabel" for="drapingLevel" hidden>
+          Drape level
+          <select id="drapingLevel">
+            <option value="0">None (solid)</option>
+          </select>
+        </label>
+        <button id="drapeToggle" type="button" aria-pressed="true">Draping: ON</button>
       </div>
       <div id="stats" hidden>
-        <div class="stat"><span>Requêtes HTTP:</span> <span id="statReq">0</span></div>
-        <div class="stat"><span>Octets transférés:</span> <span id="statBytes">0</span></div>
+        <div class="stat"><span>HTTP requests:</span> <span id="statReq">0</span></div>
+        <div class="stat"><span>Bytes transferred:</span> <span id="statBytes">0</span></div>
         <div class="stat"><span>Mode:</span> <span id="statMode">—</span></div>
       </div>
     </div>
@@ -166,22 +165,14 @@
       const baseUrl = new URL('./', window.location.href);
       const swPrefix = `${baseUrl.pathname}__pmtiles__/`;
 
-      // Defaults: Paris dataset (examples/pmtiles_demo), overridable via query string.
-      // `dataset=demo2` switches to the second included sample dataset (examples/pmtiles_demo2).
-      const datasetPresets = {
-        demo: {
-          terrain: './data/terrain_1m_z18.pmtiles',
-          imagery: './data/imagery_15cm_z18.shards.json',
-          buildings: './data/buildings_3dtiles_fine_z17.shards.json',
-        },
-        demo2: {
-          terrain: './data2/terrain_1m_z18.pmtiles',
-          imagery: './data2/imagery_15cm_z18.shards.json',
-          buildings: './data2/buildings_3dtiles.shards.json',
-        },
+      // Defaults: single Paris dataset (examples/pmtiles_demo), served at /data/.
+      // A single buildings variant is included: buildings_3dtiles
+      // (8 shards, z16-z18, 472 root children — drapage stable).
+      const preset = {
+        terrain: './data/terrain_1m_z18.pmtiles',
+        imagery: './data/imagery_15cm_z18.shards.json',
+        buildings: './data/buildings_3dtiles.shards.json',
       };
-      const datasetKey = params.get('dataset') && datasetPresets[params.get('dataset')] ? params.get('dataset') : 'demo';
-      const preset = datasetPresets[datasetKey];
       const terrainUrl = new URL(params.get('terrain') ?? preset.terrain, baseUrl).toString();
       const imageryParam = params.get('imagery') ?? preset.imagery;
       const imageryUrl = imageryParam ? new URL(imageryParam, baseUrl).toString() : null;
@@ -210,7 +201,7 @@
             );
           }),
           new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('Service Worker ACK timeout')), 5000),
+            setTimeout(() => reject(new Error('Service Worker ACK timeout')), 10000),
           ),
         ]);
       }
@@ -232,7 +223,7 @@
               navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true });
             }),
             new Promise((_, reject) =>
-              setTimeout(() => reject(new Error('Service Worker controller timeout')), 5000),
+              setTimeout(() => reject(new Error('Service Worker controller timeout')), 10000),
             ),
           ]);
         }
@@ -407,6 +398,7 @@
           return { rectangle, minZoom, maxZoom };
         };
 
+        let maxOrthoZoom = 0;
         let createOrthoProvider = null;
         if (imageryUrl) {
           if (useServiceWorker) {
@@ -418,12 +410,13 @@
               }
             } catch {}
             const { rectangle, minZoom, maxZoom } = parseOrthoMetadata(orthoMeta);
+            maxOrthoZoom = maxZoom;
 
-            createOrthoProvider = (minLevel = minZoom) =>
+            createOrthoProvider = (minLevel = minZoom, maxLevel = maxOrthoZoom) =>
               new Cesium.UrlTemplateImageryProvider({
                 url: `${swPrefix}ortho/{z}/{x}/{y}.${imageryExt}`,
                 minimumLevel: minLevel,
-                maximumLevel: maxZoom,
+                maximumLevel: maxLevel,
                 ...(rectangle ? { rectangle } : {}),
               });
             viewer.imageryLayers.addImageryProvider(createOrthoProvider());
@@ -439,22 +432,38 @@
               orthoMeta = await orthoSource.getMetadata();
             } catch {}
             const { rectangle, minZoom, maxZoom } = parseOrthoMetadata(orthoMeta);
+            maxOrthoZoom = maxZoom;
 
-            createOrthoProvider = (minLevel = minZoom) =>
+            createOrthoProvider = (minLevel = minZoom, maxLevel = maxOrthoZoom) =>
               new PMTilesImageryProvider({
                 source: orthoSource,
                 cesium: Cesium,
                 minimumLevel: minLevel,
-                maximumLevel: maxZoom,
+                maximumLevel: maxLevel,
                 ...(rectangle ? { rectangle } : {}),
               });
             viewer.imageryLayers.addImageryProvider(createOrthoProvider());
+          }
+          // Populate the draping level selector with levels 1..maxOrthoZoom.
+          const drapingLevelSelect = document.getElementById('drapingLevel');
+          const drapingLevelLabel = document.getElementById('drapingLevelLabel');
+          if (drapingLevelSelect && drapingLevelLabel && maxOrthoZoom > 0) {
+            drapingLevelSelect.innerHTML = '<option value="0">None (solid)</option>';
+            for (let z = 1; z <= maxOrthoZoom; z++) {
+              const opt = document.createElement('option');
+              opt.value = String(z);
+              opt.textContent = String(z);
+              drapingLevelSelect.appendChild(opt);
+            }
+            // Default: use the maximum available level for best quality.
+            drapingLevelSelect.value = String(maxOrthoZoom);
+            drapingLevelLabel.hidden = false;
+            drapingLevelSelect.hidden = false;
           }
         }
 
         const modeLabel = useServiceWorker ? 'Mode A: Service Worker' : 'Mode B: Direct Providers';
         const controlsEl = document.getElementById('controls');
-        const datasetSelect = document.getElementById('datasetPreset');
         const buildingsToggleBtn = document.getElementById('buildingsToggle');
         const modeSelect = document.getElementById('buildingsMode');
         const alphaControlEl = document.getElementById('drapeAlphaControl');
@@ -480,13 +489,14 @@
 
         let tileset = null;
         let drapeLayer = null;
+        let drapingLevel = maxOrthoZoom > 0 ? maxOrthoZoom : 0;
         const drapeCustomShader = buildingStyle.customShader;
         let hoverState = null;
 
         try {
           tileset = await Cesium.Cesium3DTileset.fromUrl(tilesetUrl);
           if (createOrthoProvider && tileset.imageryLayers) {
-            drapeLayer = tileset.imageryLayers.addImageryProvider(createOrthoProvider(16));
+            drapeLayer = tileset.imageryLayers.addImageryProvider(createOrthoProvider(0, drapingLevel));
             drapeLayer.alpha = 0.0;
             tileset.customShader = drapeCustomShader;
           }
@@ -494,6 +504,34 @@
         } catch (err) {
           console.warn('3D Tiles failed to load (check ?buildings=...):', err);
           tileset = null;
+        }
+
+        function setDrapingLevel(level) {
+          drapingLevel = level;
+          if (!tileset) return;
+          // Remove existing drape layer from the tileset.
+          if (drapeLayer) {
+            try { tileset.imageryLayers.remove(drapeLayer); } catch {}
+            drapeLayer = null;
+          }
+          if (level === 0 || !createOrthoProvider) {
+            drapeToggleBtn.setAttribute('aria-pressed', 'false');
+            drapeToggleBtn.textContent = 'Draping: OFF';
+            return;
+          }
+          // Recreate with the chosen maximum level.
+          drapeLayer = tileset.imageryLayers.addImageryProvider(createOrthoProvider(0, level));
+          drapeLayer.alpha = drapeToggleBtn.getAttribute('aria-pressed') === 'true' ? Number(alphaInput.value) : 0.0;
+          tileset.customShader = drapeCustomShader;
+          drapeToggleBtn.setAttribute('aria-pressed', 'true');
+          drapeToggleBtn.textContent = 'Draping: ON';
+        }
+
+        const drapingLevelSelect = document.getElementById('drapingLevel');
+        if (drapingLevelSelect) {
+          drapingLevelSelect.addEventListener('change', () => {
+            setDrapingLevel(Number(drapingLevelSelect.value));
+          });
         }
 
         const hoverHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
@@ -570,11 +608,19 @@
         drapeToggleBtn.addEventListener('click', () => {
           const enabled = drapeToggleBtn.getAttribute('aria-pressed') !== 'true';
           drapeToggleBtn.setAttribute('aria-pressed', String(enabled));
-          drapeToggleBtn.textContent = `Drapage: ${enabled ? 'ON' : 'OFF'}`;
+          drapeToggleBtn.textContent = `Draping: ${enabled ? 'ON' : 'OFF'}`;
           buildingStyle.setDrapingEnabled(enabled);
-          if (drapeLayer) drapeLayer.alpha = enabled && modeSelect.value === 'drape' ? Number(alphaInput.value) : 0.0;
-          if (drapeCustomShader) drapeCustomShader.setUniform('u_drapeAlpha', enabled ? Number(alphaInput.value) : 0);
-          statModeEl.textContent = enabled ? 'Drapé' : 'Couleur solide';
+          if (enabled) {
+            if (drapingLevel > 0 && createOrthoProvider) {
+              setDrapingLevel(drapingLevel);
+            } else if (drapeLayer) {
+              drapeLayer.alpha = modeSelect.value === 'drape' ? Number(alphaInput.value) : 0.0;
+              tileset.customShader = drapeCustomShader;
+            }
+          } else {
+            if (drapeLayer) drapeLayer.alpha = 0.0;
+          }
+          statModeEl.textContent = enabled && drapingLevel > 0 ? 'Draped' : 'Solid color';
         });
 
         // Compteur simple des requêtes HTTP et octets transférés (Ressource Timing API).
@@ -594,15 +640,6 @@
         }
         setInterval(refreshStats, 1500);
         refreshStats();
-
-        datasetSelect.value = datasetKey;
-        datasetSelect.addEventListener('change', () => {
-          const next = new URL(window.location.href);
-          next.searchParams.set('dataset', datasetSelect.value);
-          // Keep explicit URL overrides only when the user set them; dataset switch uses preset defaults.
-          ['terrain','imagery','buildings','lon','lat','alt'].forEach((k) => { if (!params.has(k)) next.searchParams.delete(k); });
-          window.location.href = next.toString();
-        });
 
         const initialMode = params.get('buildingsMode') ?? 'drape';
         if (initialMode === 'off') {
