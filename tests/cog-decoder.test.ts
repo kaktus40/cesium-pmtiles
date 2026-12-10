@@ -431,6 +431,52 @@ describe('COG decoder (test_imagery.cog.tif over HTTP Range)', () => {
     expect(bounds!.north).toBeLessThan(48.87);
   });
 
+  it('CogImageryProvider insets the rectangle off exact tile-boundary edges (equator crash regression)', async () => {
+    // Regression: test_webp.tif spans lon 0..64 / lat 0..64. A provider
+    // rectangle with south exactly 0 crashed Cesium while rendering
+    // ("reading 'west'" in rectangleToNativeRectangle): for the terrain
+    // tile south of the equator, ImageryLayer clamps to a degenerate
+    // zero-height rectangle and Rectangle.intersection returns undefined.
+    // The exposed rectangle must therefore sit strictly inside the COG
+    // bounds (by ~1e-7 degrees per edge).
+    class FakeTilingScheme {
+      readonly rectangle = { west: -Math.PI, south: -1.4849, east: Math.PI, north: 1.4849 };
+      tileXYToRectangle(): any {
+        return this.rectangle;
+      }
+    }
+    const rad2deg = 180 / Math.PI;
+    const fakeCesium: any = {
+      WebMercatorTilingScheme: FakeTilingScheme,
+      Rectangle: {
+        fromDegrees: (west: number, south: number, east: number, north: number) => ({
+          west: (west * Math.PI) / 180,
+          south: (south * Math.PI) / 180,
+          east: (east * Math.PI) / 180,
+          north: (north * Math.PI) / 180,
+        }),
+      },
+      Event: class {
+        addEventListener(): void {}
+      },
+    };
+    const provider = new CogImageryProvider({
+      url: `${baseUrl}/test_webp.tif`,
+      cesium: fakeCesium,
+      rangeFetcher: new RangeFetcher(),
+    });
+    await provider.readyPromise;
+    expect(provider.rectangle.south * rad2deg).toBeGreaterThan(0);
+    expect(provider.rectangle.west * rad2deg).toBeGreaterThan(0);
+    expect(provider.rectangle.north * rad2deg).toBeLessThan(64);
+    expect(provider.rectangle.east * rad2deg).toBeLessThan(64);
+    // …but only by the negligible epsilon, not by a visible margin.
+    expect(provider.rectangle.south * rad2deg).toBeLessThan(1e-6);
+    expect(provider.rectangle.west * rad2deg).toBeLessThan(1e-6);
+    expect(64 - provider.rectangle.north * rad2deg).toBeLessThan(1e-6);
+    expect(64 - provider.rectangle.east * rad2deg).toBeLessThan(1e-6);
+  });
+
   it('rejects Float32 decoding for multi-band imagery COGs', async () => {
     // decodeCogTileFloat32 now accepts any numeric single-band layout
     // (ints/floats), so the remaining hard rejection is multi-band input.

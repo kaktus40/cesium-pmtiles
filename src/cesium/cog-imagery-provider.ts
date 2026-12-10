@@ -57,6 +57,53 @@ import {
 } from './cog-rasterizer';
 
 /**
+ * Inward epsilon (degrees, ~1.1 cm) applied to every edge of the Cesium
+ * coverage rectangle. CesiumJS crashes in
+ * `ImageryLayer._createTileImagerySkeletons` when a provider edge lies
+ * *exactly* on a terrain tile boundary (classic case: an EPSG:4326 COG
+ * starting at latitude 0 — the equator is always a GeographicTilingScheme
+ * tile boundary): for the terrain tile on the other side, Cesium clamps
+ * the imagery rectangle to a degenerate line, the subsequent
+ * `Rectangle.intersection` returns `undefined`, and
+ * `WebMercatorTilingScheme.rectangleToNativeRectangle(undefined)` throws
+ * `Cannot read properties of undefined (reading 'west')`, halting
+ * rendering. Counterexample: `test_webp.tif` spans lon 0..64 / lat 0..64
+ * and crashed the demo viewer exactly this way. Insetting each edge by
+ * a negligible epsilon keeps every clamped intersection one tile-row /
+ * one tile-column inside the provider extent, so intersections stay
+ * non-degenerate. Pixel mapping still uses the exact COG bounds
+ * (`_rectangleDegrees`/`fallbackBounds`), so no imagery is lost beyond
+ * this ~1 cm rim.
+ */
+const RECTANGLE_EDGE_EPSILON_DEGREES = 1e-7;
+
+/** Bounds in degrees (west/south/east/north), the working unit for extents before conversion to Cesium radians. */
+interface BoundsDegrees {
+  west: number;
+  south: number;
+  east: number;
+  north: number;
+}
+
+/**
+ * Return `bounds` shrunk inward by `RECTANGLE_EDGE_EPSILON_DEGREES` on
+ * each side (less for tiny extents, capped at a quarter of the smaller
+ * dimension so the rectangle never inverts).
+ */
+function insetBoundsDegrees(bounds: BoundsDegrees): BoundsDegrees {
+  const width = bounds.east - bounds.west;
+  const height = bounds.north - bounds.south;
+  const epsX = width > 0 ? Math.min(RECTANGLE_EDGE_EPSILON_DEGREES, width / 4) : 0;
+  const epsY = height > 0 ? Math.min(RECTANGLE_EDGE_EPSILON_DEGREES, height / 4) : 0;
+  return {
+    west: bounds.west + epsX,
+    south: bounds.south + epsY,
+    east: bounds.east - epsX,
+    north: bounds.north - epsY,
+  };
+}
+
+/**
  * Options for constructing a CogImageryProvider. Provide either `url`
  * (single COG) or all of `redUrl`/`greenUrl`/`blueUrl` (band composite).
  */
@@ -156,7 +203,11 @@ export class CogImageryProvider {
    * Cesium** (ImageryLayer intersects it with tile rectangles). Defaults to
    * the full WebMercator scheme rectangle, then tightens to the COG's
    * lon/lat bounds once metadata is loaded (unless the user supplied an
-   * explicit `rectangle` option, in degrees).
+   * explicit `rectangle` option, in degrees). Either way the exposed
+   * rectangle is inset by ~1e-7 degrees per edge: an edge exactly on a
+   * terrain tile boundary (e.g. south = 0) makes Cesium compute a
+   * degenerate (zero-area) intersection for the neighbouring terrain
+   * tile and crash while rendering — see `RECTANGLE_EDGE_EPSILON_DEGREES`.
    */
   rectangle: any;
   /** User-supplied fallback extent in degrees, for pixel mapping only. */
@@ -218,14 +269,17 @@ export class CogImageryProvider {
     this.tileHeight = options.tileHeight ?? 256;
     this.tilingScheme = new this.cesium.WebMercatorTilingScheme();
     this._rectangleDegrees = options.rectangle;
-    this.rectangle = options.rectangle
-      ? this.cesium.Rectangle.fromDegrees(
-          options.rectangle.west,
-          options.rectangle.south,
-          options.rectangle.east,
-          options.rectangle.north,
-        )
-      : this.tilingScheme.rectangle;
+    if (options.rectangle) {
+      const inset = insetBoundsDegrees(options.rectangle);
+      this.rectangle = this.cesium.Rectangle.fromDegrees(
+        inset.west,
+        inset.south,
+        inset.east,
+        inset.north,
+      );
+    } else {
+      this.rectangle = this.tilingScheme.rectangle;
+    }
     this.errorEvent = new this.cesium.Event();
     this._ownsWorkerDecoder = !options.cogWorkerDecoder && options.cogWorkerUrl !== undefined;
     this.workerDecoder =
@@ -327,11 +381,20 @@ export class CogImageryProvider {
       const bounds = getCogLonLatBounds(primary);
       if (bounds) {
         const maxLat = 85.05112878;
+        // Inset ~1e-7° so no edge lies exactly on a terrain tile boundary
+        // (see RECTANGLE_EDGE_EPSILON_DEGREES); exact bounds still drive
+        // pixel mapping in requestImage via the metadata itself.
+        const inset = insetBoundsDegrees({
+          west: bounds.west,
+          south: Math.max(bounds.south, -maxLat),
+          east: bounds.east,
+          north: Math.min(bounds.north, maxLat),
+        });
         this.rectangle = this.cesium.Rectangle.fromDegrees(
-          bounds.west,
-          Math.max(bounds.south, -maxLat),
-          bounds.east,
-          Math.min(bounds.north, maxLat),
+          inset.west,
+          inset.south,
+          inset.east,
+          inset.north,
         );
       }
     }
