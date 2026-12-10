@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>Paris COG example — IGN orthophoto + RGE ALTI DEM streamed by HTTP Range</title>
+    <!--
+      Standalone Paris real-data COG example (GitHub only, NOT deployed to
+      GitHub Pages — see README.md in this folder for why).
+
+      Serve it with the demo server from the repository root:
+
+        npm install && npm run build
+        node examples/cesium-demo/serve-demo.mjs
+        → http://127.0.0.1:18081/paris-cog/
+
+      The server provides HTTP Range (206) plus the /dist and /cesium routes
+      this page uses. Optional query params:
+        ?worker=0                       decode metadata + tiles on the main thread
+    -->
+    <link href="/cesium/Widgets/widgets.css" rel="stylesheet" />
+    <script>
+      window.CESIUM_BASE_URL = '/cesium/';
+    </script>
+    <script src="/cesium/Cesium.js"></script>
+    <style>
+      html, body, #cesiumContainer {
+        width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden;
+        background: #0f172a; font-family: system-ui, sans-serif;
+      }
+      #hud { position: absolute; top: 12px; left: 12px; max-width: 560px; z-index: 10; }
+      #status, #controls {
+        background: rgba(15, 23, 42, 0.85); color: #f8fafc;
+        border: 1px solid #475569; border-radius: 8px; padding: 10px 12px;
+      }
+      #controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 8px; }
+      #controls label { display: flex; gap: 6px; align-items: center; font-size: 13px; }
+      #controls select, #controls input, #controls button {
+        background: #1e293b; color: #f8fafc; border: 1px solid #475569;
+        border-radius: 4px; padding: 3px 6px; font-size: 13px;
+      }
+      #status { font-size: 14px; line-height: 1.45; }
+      #status code { color: #7dd3fc; }
+    </style>
+  </head>
+  <body>
+    <div id="cesiumContainer"></div>
+    <div id="hud">
+      <div id="status">Loading Paris COGs…</div>
+      <div id="controls">
+        <label><input type="checkbox" id="workerToggle" /> Web Worker decode</label>
+        <button id="flyButton" type="button">Fly to Paris</button>
+      </div>
+    </div>
+
+    <script type="module">
+      import { CogImageryProvider, CogTerrainProvider, createOfflineViewer } from '/dist/cesium/index.js';
+      import {
+        RangeFetcher,
+        createCogWorkerDecoder,
+        readCogMetadata,
+        getCogLonLatBounds,
+      } from '/dist/core/index.js';
+
+      const params = new URLSearchParams(window.location.search);
+      const statusEl = document.getElementById('status');
+      const workerToggle = document.getElementById('workerToggle');
+
+      const workerOn = params.get('worker') !== '0';
+      workerToggle.checked = workerOn;
+
+      function reloadWith(patch) {
+        const next = new URLSearchParams(window.location.search);
+        for (const [key, value] of Object.entries(patch)) {
+          if (value === null || value === undefined || value === '') next.delete(key);
+          else next.set(key, String(value));
+        }
+        window.location.search = next.toString();
+      }
+      workerToggle.addEventListener('change', () =>
+        reloadWith({ worker: workerToggle.checked ? null : '0' }),
+      );
+
+      const orthoUrl = new URL('./paris-ortho-2021.cog.tif', window.location.href).href;
+      const demUrl = new URL('./paris-dem.cog.tif', window.location.href).href;
+
+      // Air-gapped-safe viewer (same helper as the main demo): no Cesium ion
+      // defaults — the stock Viewer would request Cesium World Imagery with
+      // its embedded token (401 from api.cesium.com) and build an InfoBox
+      // sandboxed iframe without allow-scripts (blocked-script warnings).
+      // Imagery/terrain below come only from the local COGs.
+      const viewer = createOfflineViewer({
+        cesium: Cesium,
+        container: 'cesiumContainer',
+        imageryProvider: false,
+        terrainProvider: new Cesium.EllipsoidTerrainProvider(),
+      });
+      viewer.scene.globe.depthTestAgainstTerrain = false;
+
+      async function flyToParis(bounds) {
+        const centerLon = (bounds.west + bounds.east) / 2;
+        const centerLat = (bounds.south + bounds.north) / 2;
+        const spanMeters = Math.max(
+          (bounds.east - bounds.west) * 111320 * Math.cos((centerLat * Math.PI) / 180),
+          (bounds.north - bounds.south) * 111320,
+        );
+        await viewer.camera.flyTo({
+          destination: Cesium.Cartesian3.fromDegrees(centerLon, centerLat, spanMeters * 1.05),
+          orientation: {
+            heading: Cesium.Math.toRadians(0),
+            pitch: Cesium.Math.toRadians(-55),
+            roll: 0,
+          },
+        });
+      }
+      document.getElementById('flyButton').addEventListener('click', async () => {
+        const meta = await readCogMetadata(orthoUrl, new RangeFetcher());
+        await flyToParis(getCogLonLatBounds(meta));
+      });
+
+      try {
+        const rangeFetcher = new RangeFetcher();
+        const cogWorkerDecoder = workerOn
+          ? createCogWorkerDecoder('/dist/cog-worker.js')
+          : undefined;
+
+        const imageryProvider = new CogImageryProvider({
+          url: orthoUrl,
+          cesium: Cesium,
+          rangeFetcher,
+          minimumLevel: 0,
+          maximumLevel: 18,
+          ...(cogWorkerDecoder ? { cogWorkerDecoder } : {}),
+        });
+        await imageryProvider.readyPromise;
+        viewer.imageryLayers.addImageryProvider(imageryProvider);
+
+        const terrainProvider = new CogTerrainProvider({
+          url: demUrl,
+          cesium: Cesium,
+          rangeFetcher,
+          ...(cogWorkerDecoder ? { cogWorkerDecoder } : {}),
+        });
+        await terrainProvider.readyPromise;
+        viewer.terrainProvider = terrainProvider;
+
+        const orthoMeta = await readCogMetadata(orthoUrl, rangeFetcher);
+        const bounds = getCogLonLatBounds(orthoMeta);
+        await flyToParis(bounds);
+
+        const approxResM =
+          (((bounds.north - bounds.south) * 111320) / orthoMeta.height).toFixed(1);
+        statusEl.innerHTML =
+          'Real Paris data streamed by HTTP Range from two COGs in this folder — ' +
+          '<code>paris-ortho-2021.cog.tif</code> (IGN BD ORTHO 2021, EPSG:4326, ~' +
+          approxResM + ' m JPEG tiles, decoded in the ' +
+          (workerOn ? 'Web Worker' : 'browser main thread') + ') and ' +
+          '<code>paris-dem.cog.tif</code> (IGN RGE ALTI, EPSG:4326 Float32 DEM, ~3 m, ' +
+          'served as a Cesium heightmap' +
+          '). Coverage ' + bounds.west.toFixed(3) + '°E–' + bounds.east.toFixed(3) +
+          '°E, ' + bounds.south.toFixed(3) + '°N–' + bounds.north.toFixed(3) +
+          '°N. DevTools → Network shows only 206 Range responses.';
+      } catch (err) {
+        statusEl.textContent = 'Failed to load the Paris COGs: ' + (err?.message ?? err);
+        console.error(err);
+      }
+    </script>
+  </body>
+</html>
