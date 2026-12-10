@@ -31,7 +31,6 @@ To serve your own directory of archives (`.pmtiles`, `.shards.json`, `*_meta.sql
 ```bash
 node examples/cesium-demo/serve-demo.mjs --data-dir /path/to/your/archives
 ```
-
 ### Step 3: Open the 3D view
 Open `http://127.0.0.1:8080/` (or `http://localhost:8080/`) in your browser.
 
@@ -52,9 +51,6 @@ http://127.0.0.1:8080/?terrain=./data/terrain.shards.json&imagery=./data/ortho.p
 | `imageryScheme` | Imagery Y-axis scheme (`tms` or `xyz`) — default: `tms` | `&imageryScheme=xyz` |
 | `buildings` | Path/URL to 3D Tiles 1.1 `.pmtiles` or `.shards.json` | `&buildings=./data/buildings.shards.json` |
 | `lon`, `lat`, `alt` | Frame the 3D camera at a specific coordinate (degrees, meters) | `&lon=2.35&lat=48.85&alt=1500` |
-| `dataset` | Select the demo dataset preset (`demo` or `demo2`) — loads `/data/` or `/data2/` | `&dataset=demo2` |
-
-> **Second dataset (`demo2`):** loads `examples/pmtiles_demo2/` through `/data2/`. The same three layers are used (terrain, imagery, buildings) but with a different 3D Tiles tiling. See `TICKET_GENERATION_TUILES_3D.md` for the tiling recommendations that make ortho draping stable on `demo2`.
 
 > **Private Browsing note:** In Firefox Private Browsing, Service Workers are disabled for security reasons. The demo automatically detects this and falls back to **Mode B (Direct Providers)**. In normal windows, it uses **Mode A (Service Worker)**.
 
@@ -90,7 +86,7 @@ The demo includes runtime controls to compare **draped ortho** vs **solid color*
 | **Alpha slider** | Adjusts drape intensity (0.0 = invisible, 1.0 = full) when draping is ON. |
 | **Stats panel** | Shows live HTTP request count and transferred kilobytes (via the Resource Timing API). |
 
-**Tip:** On datasets with coarse 3D tiles (for example `demo2`), prefer **Solid Color** or **Drapage: OFF** to avoid the Cesium warning `Draped imagery requires N texture units, truncating`.
+**Tip:** On datasets with coarse 3D tiles, prefer **Solid Color** or **Draping: OFF** to avoid the Cesium warning `Draped imagery requires N texture units, truncating`.
 
 ---
 

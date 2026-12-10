@@ -16,7 +16,7 @@ import { ShardedPMTilesSource } from '../dist/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
-const manifestPath = path.resolve(repoRoot, 'examples/pmtiles_demo/buildings_3dtiles_fine_z17.shards.json');
+const manifestPath = path.resolve(repoRoot, 'examples/pmtiles_demo/buildings_3dtiles.shards.json');
 const manifestUrl = `file://${manifestPath}`;
 
 const fileFetch = async (input, init) => {

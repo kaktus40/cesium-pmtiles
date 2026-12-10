@@ -32,19 +32,18 @@ jobs:
 
       - name: Assemble GitHub Pages site
         run: |
-          mkdir -p _site/dist _site/data _site/data2 _site/cesium
+          mkdir -p _site/dist _site/data _site/cesium
           cp examples/cesium-demo/index.html _site/index.html
           cp dist/pmtiles-sw.js _site/pmtiles-sw.js
           cp -r dist/* _site/dist/
           cp -r examples/pmtiles_demo/* _site/data/
-          cp -r examples/pmtiles_demo2/* _site/data2/
           # Local CesiumJS assets for a fully static / air-gapped-ready demo (no CDN, no ion).
           cp node_modules/cesium/Build/Cesium/Cesium.js _site/cesium/
           cp -r node_modules/cesium/Build/Cesium/Widgets _site/cesium/Widgets
           cp -r node_modules/cesium/Build/Cesium/Workers _site/cesium/Workers
           cp -r node_modules/cesium/Build/Cesium/ThirdParty _site/cesium/ThirdParty
           cp -r node_modules/cesium/Build/Cesium/Assets _site/cesium/Assets
-          du -sh _site _site/cesium _site/data _site/data2
+          du -sh _site _site/cesium _site/data
 
       - uses: actions/upload-pages-artifact@v3
         with:
