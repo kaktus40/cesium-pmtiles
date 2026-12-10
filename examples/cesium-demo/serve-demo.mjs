@@ -70,6 +70,14 @@ function resolveFilePath(urlPath) {
   if (urlPath.startsWith('/cog/')) {
     return join(cogDir, urlPath.slice('/cog/'.length));
   }
+  if (urlPath === '/paris-cog' || urlPath === '/paris-cog/') {
+    return join(repoRoot, 'examples/paris-cog/index.html');
+  }
+  if (urlPath.startsWith('/paris-cog/')) {
+    // Standalone GitHub-only Paris COG example (examples/paris-cog/): its two
+    // ~48 MB COGs are intentionally NOT copied into the GitHub Pages site.
+    return join(repoRoot, 'examples/paris-cog', urlPath.slice('/paris-cog/'.length));
+  }
   return null;
 }
 
@@ -159,6 +167,7 @@ server.listen(port, '127.0.0.1', () => {
   console.log(`  Phase 1 (Paris PMTiles): http://127.0.0.1:${port}/paris.html`);
   console.log(`  Phase 2 (COG gallery):   http://127.0.0.1:${port}/cog.html`);
   console.log(`  Viewer (advanced):       http://127.0.0.1:${port}/viewer.html`);
+  console.log(`  Paris COG (GitHub only): http://127.0.0.1:${port}/paris-cog/`);
   console.log(`Archives directory (/data/): ${dataDir}`);
   console.log(`COG directory (/cog/): ${cogDir}`);
   if (!existsSync(join(cesiumBuildDir, 'Cesium.js'))) {

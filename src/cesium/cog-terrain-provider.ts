@@ -3,14 +3,16 @@
  *
  * Purpose:
  *   CesiumJS TerrainProvider that streams terrain elevation directly from a
- *   single-band Float32 Cloud Optimized GeoTIFF (DEM COG) via HTTP Range
- *   requests — no backend, no quantized-mesh tile pyramid required.
+ *   single-band numeric Cloud Optimized GeoTIFF (DEM COG; Float32 is the
+ *   recommended encoding) via HTTP Range requests — no backend, no
+ *   quantized-mesh tile pyramid required.
  *
  * Data flow:
  *   1. Constructor receives a DEM COG URL and a RangeFetcher.
- *   2. `init()` reads the COG header/IFDs (`readCogMetadata`), validates the
- *      COG is single-band Float32 and georeferenced (tags 33550/33922), and
- *      registers tile availability over the COG extent for Cesium levels.
+ *   2. `initialize()` reads the COG header/IFDs (`readCogMetadata`, or the
+ *      worker's `readMetadata` in Phase 3+ mode), validates the COG is
+ *      single-band numeric and EPSG:4326-georeferenced (tags 33550/33922),
+ *      and registers tile availability over the COG extent for Cesium levels.
  *   3. `requestTileGeometry(x, y, level)` (GeographicTilingScheme):
  *      maps the Cesium tile rectangle to COG pixels, picks the matching
  *      overview level (`selectOverview`), fetches only the needed internal
@@ -20,7 +22,11 @@
  *
  * Key design decisions / invariants:
  *   - Zero external dependency: COG decoding is pure TypeScript in
- *     `src/core/` (None/LZW/Deflate/PackBits; predictors 1/2/3).
+ *     `src/core/` (None/LZW/Deflate/PackBits/ZSTD/JPEG/WebP; predictors
+ *     1/2/3; tiled or stripped; either byte order; BigTIFF).
+ *   - Any numeric single-band DEM works (signed/unsigned integers, Float32,
+ *     Float64, half-floats) — samples are converted to Float32 heights;
+ *     Float32 DEMs remain the recommended input.
  *   - Heightmap buffer order matches Cesium's convention (verified against
  *     Cesium's `createVerticesFromHeightmap` worker): index 0 is the
  *     north-west corner, rows increase southward — the same order as COG
@@ -33,21 +39,28 @@
  *     in this package and Cesium's default terrain grid.
  *   - The COG must be EPSG:4326 (degrees). Projected COGs (e.g. EPSG:3857)
  *     are rejected by the georeferencing check — reproject with GDAL first.
- *
- * TODO (future):
- *   - Multi-band Float32 with predictor 3 (currently single-band only).
+ *   - Heightmap only: generating quantized-mesh payloads on the fly from a
+ *     DEM grid in the browser proved impractical (CPU-heavy mesh
+ *     simplification per tile), so this provider always returns
+ *     `Cesium.HeightmapTerrainData`. (Reading pre-tiled quantized-mesh
+ *     PMTiles remains available via `PMTilesTerrainProvider`.)
+ *   - Phase 3+: `cogWorkerDecoder`/`cogWorkerUrl` move metadata parsing
+ *     and tile decompression to a Web Worker (`core/cog-worker.ts`);
+ *     results return transferable. Without a worker everything runs on
+ *     the main thread.
  */
 
 import { RangeFetcher } from '../core/range-fetcher';
 import { readCogMetadata, decodeCogTileFloat32 } from '../core/cog-decoder';
 import { cogExtentToPixels, getCogBounds, getCogCrs, selectOverview } from '../core/cog-geo';
 import { SampleFormat, TiffMetadata } from '../core/cog-types';
+import { CogWorkerDecoder, createCogWorkerDecoder } from '../core/cog-worker';
 
 /**
  * Options for constructing a CogTerrainProvider.
  */
 export interface CogTerrainProviderOptions {
-  /** URL of the single-band Float32 DEM COG (.tif / .cog.tif). */
+  /** URL of the single-band numeric DEM COG (.tif / .cog.tif); Float32 recommended. */
   url: string;
   /** Cesium namespace (e.g. `import * as Cesium from 'cesium'`). */
   cesium: any;
@@ -67,10 +80,23 @@ export interface CogTerrainProviderOptions {
   maximumLevel?: number;
   /** Optional credit string shown in the Cesium credit widget. */
   credit?: string;
+  /**
+   * Phase 3: decode internal COG tiles in a Web Worker instead of the main
+   * thread. Provide an existing decoder…
+   */
+  cogWorkerDecoder?: CogWorkerDecoder;
+  /**
+   * …or the URL of the built worker script (`dist/cog-worker.js`), from
+   * which a decoder (and worker) is created and owned by this provider.
+   * `dispose()` terminates an internally created worker.
+   */
+  cogWorkerUrl?: string | URL;
 }
 
 /**
- * Direct CesiumJS TerrainProvider backed by a Float32 DEM COG.
+ * Direct CesiumJS TerrainProvider backed by a numeric single-band DEM COG
+ * (Float32 recommended; signed/unsigned integers, Float64 and half-floats
+ * are converted to Float32 heights).
  *
  * Usage example:
  * ```ts
@@ -109,6 +135,9 @@ export class CogTerrainProvider {
   readonly availability: any;
   ready = false;
   readonly readyPromise: Promise<boolean>;
+  /** Off-main-thread tile decoder when Phase 3 worker mode is enabled. */
+  readonly workerDecoder?: CogWorkerDecoder;
+  private readonly _ownsWorkerDecoder: boolean;
 
   private readonly minimumLevel: number;
   private maximumLevel: number;
@@ -127,6 +156,12 @@ export class CogTerrainProvider {
     this.tilingScheme = new Cesium.GeographicTilingScheme();
     this.errorEvent = new Cesium.Event();
     this.credit = options.credit ? new Cesium.Credit(options.credit) : undefined;
+    this._ownsWorkerDecoder = !options.cogWorkerDecoder && options.cogWorkerUrl !== undefined;
+    this.workerDecoder =
+      options.cogWorkerDecoder ??
+      (options.cogWorkerUrl !== undefined
+        ? createCogWorkerDecoder(options.cogWorkerUrl)
+        : undefined);
     this.availability = new Cesium.TileAvailability(this.tilingScheme, 22);
 
     this.readyPromise = this.initialize();
@@ -138,11 +173,14 @@ export class CogTerrainProvider {
    * single-band Float32 DEM.
    */
   private async initialize(): Promise<boolean> {
-    const metadata = await readCogMetadata(this.url, this.rangeFetcher);
+    const metadata = this.workerDecoder
+      ? await this.workerDecoder.readMetadata(this.url)
+      : await readCogMetadata(this.url, this.rangeFetcher);
     const bits = metadata.bitsPerSample[0] ?? 0;
-    if (bits !== 32 || (metadata.sampleFormat[0] ?? SampleFormat.Unsigned) !== SampleFormat.Float) {
+    const numericDepths = [1, 2, 4, 8, 16, 32, 64];
+    if (!numericDepths.includes(bits)) {
       throw new Error(
-        `CogTerrainProvider requires a Float32 COG (32-bit float samples). ` +
+        `CogTerrainProvider requires a numeric single-band DEM COG. ` +
           `Got ${bits}-bit samples with SampleFormat ${metadata.sampleFormat[0]}. ` +
           'Convert with: gdal_translate -ot Float32 -of COG ...',
       );
@@ -299,14 +337,22 @@ export class CogTerrainProvider {
     for (let ty = firstTileRow; ty <= lastTileRow; ty++) {
       for (let tx = firstTileCol; tx <= lastTileCol; tx++) {
         try {
-          const decoded = await decodeCogTileFloat32(
-            this.url,
-            this.rangeFetcher,
-            metadata,
-            tx * effTileW,
-            ty * effTileL,
-            overview,
-          );
+          const decoded = this.workerDecoder
+            ? await this.workerDecoder.decodeFloat32(
+                this.url,
+                metadata,
+                tx * effTileW,
+                ty * effTileL,
+                overview,
+              )
+            : await decodeCogTileFloat32(
+                this.url,
+                this.rangeFetcher,
+                metadata,
+                tx * effTileW,
+                ty * effTileL,
+                overview,
+              );
           const tileOriginX = tx * effTileW;
           const tileOriginY = ty * effTileL;
           for (let row = 0; row < decoded.height; row++) {
@@ -376,6 +422,18 @@ export class CogTerrainProvider {
       childTileMask: 15,
       createdByUpsampling: false,
     });
+  }
+
+  /**
+   * Terminate the internally created decode worker (`cogWorkerUrl` mode).
+   * A caller-supplied `cogWorkerDecoder` is left running — its lifecycle
+   * belongs to the caller (e.g. one decoder shared by imagery + terrain).
+   * Safe to call when no worker is configured.
+   */
+  dispose(): void {
+    if (this._ownsWorkerDecoder) {
+      this.workerDecoder?.dispose();
+    }
   }
 }
 

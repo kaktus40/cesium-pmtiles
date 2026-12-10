@@ -130,6 +130,18 @@ export function prepareRasterSource(spec: RasterSourceSpec): PreparedRasterSourc
 }
 
 /**
+ * Loads one internal tile of a prepared source. The default implementation
+ * decodes on the main thread (`decodeCogTileSamples`); Phase 3 providers
+ * may inject a Web-Worker-backed loader (`CogWorkerDecoder.decodeSamples`)
+ * so decompression happens off the UI thread.
+ */
+export type CogTileLoader = (
+  source: PreparedRasterSource,
+  tx: number,
+  ty: number,
+) => Promise<DecodedSamplesTile>;
+
+/**
  * Small LRU-ish cache (insertion-order eviction) of decoded COG sample
  * tiles, shared across Cesium tile requests so neighbouring output tiles
  * hitting the same internal COG tile cost one Range fetch, not many.
@@ -137,10 +149,16 @@ export function prepareRasterSource(spec: RasterSourceSpec): PreparedRasterSourc
 export class CogTileSampleCache {
   private readonly cache = new Map<string, Promise<DecodedSamplesTile>>();
 
-  /** @param rangeFetcher — fetcher shared with the COG decoder. */
+  /**
+   * @param rangeFetcher — fetcher shared with the COG decoder.
+   * @param maxEntries — maximum cached tiles before oldest-first eviction.
+   * @param tileLoader — optional custom tile loader (e.g. a Web Worker
+   *        decoder); defaults to main-thread `decodeCogTileSamples`.
+   */
   constructor(
     private readonly rangeFetcher: RangeFetcher,
     private readonly maxEntries = 96,
+    private readonly tileLoader?: CogTileLoader,
   ) {}
 
   /**
@@ -152,14 +170,16 @@ export class CogTileSampleCache {
     const key = `${source.url}#${level}#${tx},${ty}`;
     const existing = this.cache.get(key);
     if (existing) return existing;
-    const promise = decodeCogTileSamples(
-      source.url,
-      this.rangeFetcher,
-      source.metadata,
-      tx * source.effTileW,
-      ty * source.effTileL,
-      source.overview,
-    );
+    const promise = this.tileLoader
+      ? this.tileLoader(source, tx, ty)
+      : decodeCogTileSamples(
+          source.url,
+          this.rangeFetcher,
+          source.metadata,
+          tx * source.effTileW,
+          ty * source.effTileL,
+          source.overview,
+        );
     this.cache.set(key, promise);
     if (this.cache.size > this.maxEntries) {
       const oldest = this.cache.keys().next().value;
@@ -282,12 +302,24 @@ function sampleSource(
 
 /** Convert a sampled value of a source to a colour byte (see sampleToByte). */
 function sourceToByte(source: PreparedRasterSource, value: number, stretchMax: number): number {
-  const bits = source.metadata.bitsPerSample[0] ?? 8;
-  if (bits === 32) {
-    // Float imagery is assumed normalised to [0, 1].
+  const metaBits = source.metadata.bitsPerSample[0] ?? 8;
+  const format = source.metadata.sampleFormat[0] ?? 1;
+  // Half-floats arrive converted to Float32 values; float imagery in
+  // general is assumed normalised to [0, 1].
+  if (format === 3) {
     return Math.max(0, Math.min(255, Math.round(value * 255)));
   }
-  return sampleToByte(value, bits, stretchMax);
+  if (format === 2) {
+    // Signed integers: map the full signed range onto [0, 255].
+    if (metaBits >= 64) return Math.max(0, Math.min(255, Math.round(((value + 2 ** 63) / 2 ** 64) * 255)));
+    const max = 2 ** (metaBits - 1);
+    return Math.max(0, Math.min(255, Math.round(((value + max) / (2 * max - 1)) * 255)));
+  }
+  if (metaBits < 8) {
+    // Sub-byte unsigned samples are unpacked to raw values 0..2^bits-1.
+    return Math.round((value / (2 ** metaBits - 1)) * 255);
+  }
+  return sampleToByte(value, metaBits, stretchMax);
 }
 
 /**
@@ -354,27 +386,47 @@ export function composeRasterTile(options: {
       if (!tile || !colorMap) continue;
       const idx = tile.data[(gy - ty * source.effTileL) * tile.width + (gx - tx * source.effTileW)] ?? 0;
       if (meta.noDataValue !== undefined && idx === meta.noDataValue) continue;
-      rgba[out] = (colorMap[idx] ?? 0) >> 8;
-      rgba[out + 1] = (colorMap[256 + idx] ?? 0) >> 8;
-      rgba[out + 2] = (colorMap[512 + idx] ?? 0) >> 8;
+      const entries = Math.max(1, Math.floor(colorMap.length / 3));
+      const ci = Math.min(Math.max(Math.round(idx), 0), entries - 1);
+      rgba[out] = (colorMap[ci] ?? 0) >> 8;
+      rgba[out + 1] = (colorMap[entries + ci] ?? 0) >> 8;
+      rgba[out + 2] = (colorMap[2 * entries + ci] ?? 0) >> 8;
       rgba[out + 3] = 255;
       continue;
     }
 
     const sampled = sampleSource(source, px, py);
     if (!sampled) continue; // transparent (outside image or no-data)
-    if ((sampled.length ?? 0) >= 3) {
+    const hasAlphaSample =
+      meta.extraSamples?.some((e) => e === 1 || e === 2) ?? sampled.length >= 4;
+    if (meta.photometric === PhotometricInterpretation.Separated && sampled.length >= 4) {
+      // CMYK (subtractive): R = (1-C)(1-K), etc.
+      const c = sourceToByte(source, sampled[0] ?? 0, uint16StretchMax);
+      const m = sourceToByte(source, sampled[1] ?? 0, uint16StretchMax);
+      const yy = sourceToByte(source, sampled[2] ?? 0, uint16StretchMax);
+      const k = sourceToByte(source, sampled[3] ?? 0, uint16StretchMax);
+      rgba[out] = Math.round(((255 - c) * (255 - k)) / 255);
+      rgba[out + 1] = Math.round(((255 - m) * (255 - k)) / 255);
+      rgba[out + 2] = Math.round(((255 - yy) * (255 - k)) / 255);
+      rgba[out + 3] = 255;
+    } else if ((sampled.length ?? 0) >= 3) {
       rgba[out] = sourceToByte(source, sampled[0] ?? 0, uint16StretchMax);
       rgba[out + 1] = sourceToByte(source, sampled[1] ?? 0, uint16StretchMax);
       rgba[out + 2] = sourceToByte(source, sampled[2] ?? 0, uint16StretchMax);
+      rgba[out + 3] =
+        sampled.length >= 4 && hasAlphaSample
+          ? sourceToByte(source, sampled[3] ?? 0, uint16StretchMax)
+          : 255;
     } else {
       let v = sourceToByte(source, sampled[0] ?? 0, uint16StretchMax);
       if (meta.photometric === PhotometricInterpretation.WhiteIsZero) v = 255 - v;
       rgba[out] = v;
       rgba[out + 1] = v;
       rgba[out + 2] = v;
+      // Gray+alpha: the second sample is alpha.
+      rgba[out + 3] =
+        sampled.length === 2 ? sourceToByte(source, sampled[1] ?? 0, uint16StretchMax) : 255;
     }
-    rgba[out + 3] = 255;
   }
   return rgba;
 }

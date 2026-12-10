@@ -13,10 +13,15 @@
  *     -> predictor undo + pixel conversion in `cog-decoder.ts`.
  *
  * Key design decisions / invariants:
- *   - Supported compressions: None (1), LZW (5, TIFF variant — the GDAL COG
- *     default), Deflate (8) and PackBits (32773).
- *   - Deflate uses the native `DecompressionStream('deflate')` API
- *     (Chrome/Edge 115+, Firefox 118+, Safari 17+); no pako dependency.
+ *   - Supported stream compressions: None (1), LZW (5, TIFF variant — the
+ *     GDAL COG default), Deflate (8 and legacy 32946), PackBits (32773)
+ *     and ZSTD (50000) when the runtime exposes a native `zstd`
+ *     DecompressionStream. JPEG (7) and WebP (50001) are decoded to pixels
+ *     by `cog-image-codecs.ts` and routed by `cog-samples.ts`; CCITT fax
+ *     currently fails there with an explicit not-implemented message, as
+ *     do LZMA and the other exotic codes (named precisely here).
+ *   - Deflate/ZSTD use the native `DecompressionStream` API (Chrome/Edge
+ *     115+, Firefox 118+, Safari 17+ for deflate); no pako dependency.
  *   - All functions are pure (no DOM, no CesiumJS) so they can run in a
  *     Service Worker or Web Worker.
  */
@@ -60,19 +65,34 @@ function decodePackBits(data: Uint8Array): Uint8Array {
 }
 
 /**
- * Decompress raw Deflate (TIFF compression 8).
- * Uses the native `DecompressionStream('deflate')` API
- * (Chrome 115+, Edge 115+, Firefox 118+, Safari 17+).
+ * Decompress a raw stream format via the native `DecompressionStream` API
+ * (Deflate, and ZSTD where the runtime offers it).
  *
  * @param data — compressed tile bytes.
+ * @param format — `DecompressionStream` format name (`'deflate'` / `'zstd'`).
+ * @param label — human-readable compression name for error messages.
  * @returns decompressed bytes (predictor-encoded if a predictor is set).
- * @throws if `DecompressionStream` is unavailable in this runtime.
+ * @throws if the runtime lacks this stream format.
  */
-async function decodeDeflate(data: Uint8Array): Promise<Uint8Array> {
+async function decodeStream(
+  data: Uint8Array,
+  format: string,
+  label: string,
+): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'undefined') {
     throw new Error(
-      'Deflate compression (TIFF tag 8) requires the DecompressionStream API. ' +
-        'Ensure running on a browser that supports it, or use uncompressed (1) or PackBits (32773) COGs.',
+      `${label} requires the DecompressionStream API. ` +
+        'Ensure a browser that supports it, or use uncompressed (1) or PackBits (32773) COGs.',
+    );
+  }
+  let decompressStream: DecompressionStream;
+  try {
+    decompressStream = new DecompressionStream(format as CompressionFormat);
+  } catch {
+    throw new Error(
+      `${label} is not supported by this runtime's DecompressionStream ` +
+        `(format '${format}' unavailable). Re-encode the file with GDAL, e.g. ` +
+        'gdal_translate -co COMPRESS=DEFLATE input.tif output.tif.',
     );
   }
   // Copy into a standalone ArrayBuffer so the Blob part type-checks against
@@ -80,7 +100,6 @@ async function decodeDeflate(data: Uint8Array): Promise<Uint8Array> {
   const copy = new Uint8Array(data.length);
   copy.set(data);
   const compressed = new Blob([copy.buffer], { type: 'application/octet-stream' });
-  const decompressStream = new DecompressionStream('deflate');
   const stream = compressed.stream().pipeThrough(decompressStream);
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
@@ -213,13 +232,42 @@ function decodeLzw(data: Uint8Array): Uint8Array {
   return result;
 }
 
+/** Human-readable names for TIFF compression codes, for precise errors. */
+const COMPRESSION_NAMES: Record<number, string> = {
+  1: 'None',
+  2: 'CCITT RLE',
+  3: 'CCITT Group 3 fax',
+  4: 'CCITT Group 4 fax',
+  5: 'LZW',
+  6: 'OJPEG',
+  7: 'JPEG',
+  8: 'Deflate',
+  9: 'JBIG (T.82)',
+  32766: 'NeXT',
+  32771: 'CCITT RLE word-aligned',
+  32773: 'PackBits',
+  32809: 'ThunderScan',
+  32908: 'Pixar Film',
+  32909: 'Pixar Log',
+  32946: 'Deflate (legacy)',
+  34661: 'JBIG',
+  34887: 'LERC',
+  34925: 'LZMA',
+  50000: 'ZSTD',
+  50001: 'WebP',
+  50002: 'JPEG XL',
+};
+
 /**
  * Decompress tile data according to the COG compression type (tag 259).
+ * JPEG/WebP tiles are decoded to pixels by the caller (`cog-samples.ts`
+ * via `cog-image-codecs.ts`), and CCITT tiles currently fail explicitly
+ * there as well; passing those codes here throws a clear routing error.
  *
  * @param raw — compressed tile bytes as fetched via HTTP Range.
  * @param compression — TIFF compression code.
  * @returns decompressed bytes (predictor-encoded if a predictor is set).
- * @throws for unsupported compressions (clear message).
+ * @throws for unsupported compressions (clear message naming the codec).
  */
 export async function decompressTile(
   raw: Uint8Array,
@@ -233,11 +281,38 @@ export async function decompressTile(
     case TiffCompression.PackBits:
       return decodePackBits(raw);
     case TiffCompression.Deflate:
-      return decodeDeflate(raw);
-    default:
+    case TiffCompression.DeflateLegacy:
+      return decodeStream(raw, 'deflate', `Deflate compression (TIFF ${compression})`);
+    case TiffCompression.Zstd:
+      return decodeStream(raw, 'zstd', 'ZSTD compression (TIFF 50000)');
+    case TiffCompression.Jpeg:
+    case TiffCompression.OJopeg:
       throw new Error(
-        `Unsupported TIFF compression: ${compression}. ` +
-          'Supported: None (1), LZW (5), Deflate (8), PackBits (32773).',
+        'JPEG-compressed TIFF tiles must be decoded via cog-image-codecs ' +
+          '(createImageBitmap); decompressTile received compression 7 directly.',
       );
+    case TiffCompression.Webp:
+      throw new Error(
+        'WebP-compressed TIFF tiles must be decoded via cog-image-codecs ' +
+          '(createImageBitmap); decompressTile received compression 50001 directly.',
+      );
+    case TiffCompression.CcittRle:
+    case TiffCompression.CcittFax3:
+    case TiffCompression.CcittFax4:
+    case TiffCompression.CcittRleWordAligned:
+      throw new Error(
+        'CCITT fax decoding is not implemented yet; decompressTile received fax directly. ' +
+          'Re-encode with GDAL, e.g. gdal_translate -co COMPRESS=DEFLATE in.tif out.tif.',
+      );
+    default: {
+      const name = COMPRESSION_NAMES[compression] ?? 'unknown codec';
+      throw new Error(
+        `Unsupported TIFF compression: ${compression} (${name}). ` +
+          'Supported: None (1), LZW (5), JPEG (7), Deflate (8/32946), ' +
+          'PackBits (32773), ZSTD (50000, where natively available), WebP (50001). ' +
+          'CCITT fax is recognised but not decoded yet. ' +
+          'Re-encode with GDAL, e.g. gdal_translate -co COMPRESS=DEFLATE in.tif out.tif.',
+      );
+    }
   }
 }

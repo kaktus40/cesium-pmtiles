@@ -10,3 +10,7 @@ examples/cesium-demo/data/
 # 100 MB per-file limit would reject the WorldCover tiles anyway).
 examples/COG/Copernicus_DSM_COG_*.tif
 examples/COG/ESA_WorldCover_*.tif
+# Local Paris source rasters (~1.4 GB IGN JP2/TIF in Lambert-93): converted
+# into the tracked examples/paris-cog/*.cog.tif products (see
+# examples/convert-paris-cogs.py) — the sources themselves never enter git.
+à convertir/

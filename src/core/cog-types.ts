@@ -15,13 +15,21 @@
  *      internal COG tile via Range, decompresses it, and returns RGBA pixels.
  *
  * Key design decisions / invariants:
- *   - Only little-endian TIFF ("II") is supported for now (most COGs).
- *   - Compression: 1 (None), 5 (LZW, TIFF variant), 8 (Deflate, via
- *     DecompressionStream) and 32773 (PackBits) are implemented.
+ *   - Both byte orders are supported: classic TIFF ("II"/"MM", magic 42)
+ *     and BigTIFF (magic 43, 64-bit offsets/counts), little- or big-endian.
+ *   - Compression: None (1), LZW (5), Deflate (8/32946, via
+ *     DecompressionStream), PackBits (32773), JPEG (7) and WebP (50001, via
+ *     the browser's native image decoder, `cog-image-codecs.ts`), and ZSTD
+ *     (50000) when the runtime exposes a `zstd` DecompressionStream. CCITT
+ *     fax codes are recognised but currently fail with an explicit
+ *     not-implemented error in `cog-samples.ts`.
  *   - Predictors (TIFF tag 317): 1 (none), 2 (horizontal differencing for
- *     integers) and 3 (floating-point predictor for Float32) are undone in
- *     `cog-predictor.ts`.
- *   - Tiled TIFF layout is assumed (COGs are normally tiled, not stripped).
+ *     integers) and 3 (floating-point predictor, any sample count) are
+ *     undone in `cog-predictor.ts`.
+ *   - Both layouts are supported — tiled (tags 322–325) and stripped
+ *     (tags 273/278/279) — in chunky and planar-separate configurations.
+ *     `tileOffsets`/`tileByteCounts` always hold the per-block offsets in
+ *     file order (tiles, or strips, plane-major when separate).
  *   - All multi-byte integers are read as DataView for safe big-endian /
  *     little-endian handling.
  */
@@ -42,18 +50,45 @@ export const enum TiffType {
   Long = 4,      // 32-bit unsigned
   Rational = 5,
   SByte = 6,
+  Undefined = 7,
   SShort = 8,
   SLong = 9,
+  SRational = 10,
   Float = 11,    // 32-bit float
   Double = 12,
+  IFD = 13,      // 32-bit file offset (classic TIFF)
+  LONG8 = 16,    // 64-bit unsigned (BigTIFF)
+  SLONG8 = 17,   // 64-bit signed (BigTIFF)
+  IFD8 = 18,     // 64-bit file offset (BigTIFF)
 }
 
-/** TIFF compression codes implemented here: None (1), LZW (5), Deflate (8), PackBits (32773). */
+/**
+ * TIFF compression codes (tag 259). Implemented decoders: None, LZW,
+ * JPEG (7; 6 is the pre-standard variant, treated the same), Deflate
+ * (8 and legacy 32946), PackBits, ZSTD (50000, where the runtime offers a
+ * native stream) and WebP (50001, browser/worker image decoder). CCITT
+ * fax (2/3/4 and 32771) and the other codes are recognised here so error
+ * messages can name them precisely; they currently fail explicitly.
+ */
 export const enum TiffCompression {
   None = 1,
+  CcittRle = 2,
+  CcittFax3 = 3,
+  CcittFax4 = 4,
   Lzw = 5,
-  PackBits = 32773,
+  OJopeg = 6,
+  Jpeg = 7,
   Deflate = 8,
+  Next = 32766,
+  CcittRleWordAligned = 32771,
+  PackBits = 32773,
+  ThunderScan = 32809,
+  DeflateLegacy = 32946,
+  Lerc = 34887,
+  Lzma = 34925,
+  Zstd = 50000,
+  Webp = 50001,
+  JpegXl = 50002,
 }
 
 /** How TIFF samples map to colour: white/black-is-zero, RGB, palette, or mask. */
@@ -63,6 +98,13 @@ export const enum PhotometricInterpretation {
   Rgb = 2,
   Palette = 3,
   Mask = 4,
+  Separated = 5, // CMYK
+  YCbCr = 6,
+  Cielab = 8,
+  Icclab = 9,
+  Itulab = 10,
+  CFA = 32803,   // colour filter array (raw mosaic; read as grayscale)
+  LinearRgb = 34892,
 }
 
 /** Sample layout: chunky interleaved (1) or planar-separate planes (2). */
@@ -100,6 +142,34 @@ export interface CogOverview {
   tileOffsets: number[];
   /** Tile byte counts for this overview level. */
   tileByteCounts: number[];
+  /** Layout of this level: tiled (default) or stripped. */
+  layout?: 'tiled' | 'stripped';
+  /** Rows per strip (stripped layout only; equals `tileLength`). */
+  rowsPerStrip?: number;
+  /** Byte order of this level's samples (true = little-endian). */
+  littleEndian?: boolean;
+  /** True when the file is BigTIFF (magic 43). */
+  isBigTiff?: boolean;
+  /** Compression code for this level (usually mirrors the main IFD). */
+  compression?: TiffCompression;
+  /** Photometric interpretation for this level. */
+  photometric?: PhotometricInterpretation;
+  /** Planar configuration for this level. */
+  planarConfiguration?: PlanarConfiguration;
+  /** Bits per sample for this level. */
+  bitsPerSample?: number[];
+  /** Samples per pixel for this level. */
+  samplesPerPixel?: number;
+  /** Predictor (tag 317) for this level. */
+  predictor?: number;
+  /** Sample formats for this level. */
+  sampleFormat?: SampleFormat[];
+  /** ExtraSamples (tag 338) for this level. */
+  extraSamples?: number[];
+  /** FillOrder (tag 266, CCITT fax bit order) for this level. */
+  fillOrder?: number;
+  /** JPEG tables (tag 347, raw bytes) for this level, when present. */
+  jpegTables?: Uint8Array;
   /**
    * Optional TIFF ColorMap (tag 320) specific to this overview IFD, when the
    * image is paletted (photometric = 3): `3 * 2^bitsPerSample` uint16 values
@@ -115,8 +185,14 @@ export interface IfdEntry {
   tag: number;
   type: TiffType;
   count: number;
-  /** Raw 4-byte value/offset from the IFD entry. */
+  /**
+   * Value-or-offset field as a number (uint32 classic TIFF, uint64 BigTIFF;
+   * values above 2^53 lose precision — file offsets in practice stay far
+   * below that). For inline values prefer `valueBytes` when present.
+   */
   valueOffset: number;
+  /** Raw value-or-offset field bytes (4 classic / 8 BigTIFF), when parsed. */
+  valueBytes?: Uint8Array;
 }
 
 /**
@@ -145,6 +221,25 @@ export interface TiffMetadata {
   tileLength: number;
   tileOffsets: number[];
   tileByteCounts: number[];
+  /**
+   * Block layout: tiled (tags 322–325) or stripped (tags 273/278/279).
+   * `tileOffsets`/`tileByteCounts` hold blocks in file order either way
+   * (tiles row-major, or strips top-to-bottom; planar-separate files are
+   * plane-major: all blocks of plane 0, then plane 1, ...).
+   */
+  layout: 'tiled' | 'stripped';
+  /** Rows per strip for stripped files (= `tileLength`); undefined for tiled. */
+  rowsPerStrip?: number;
+  /** Byte order of the file samples (true = little-endian "II"). */
+  littleEndian: boolean;
+  /** True for BigTIFF files (magic 43, 64-bit offsets/counts). */
+  isBigTiff: boolean;
+  /** ExtraSamples tag (338): 1 = associated alpha, 2 = unassociated alpha. */
+  extraSamples?: number[];
+  /** FillOrder tag (266): bit order within bytes for CCITT fax data (default 1). */
+  fillOrder?: number;
+  /** JPEG tables (tag 347) raw bytes, when tiles use abbreviated JPEG streams. */
+  jpegTables?: Uint8Array;
   /**
    * Optional TIFF ColorMap (tag 320), present for paletted images
    * (photometric = 3, e.g. ESA WorldCover land-cover COGs): `3 * 2^bits`
@@ -207,10 +302,27 @@ export interface DecodedSamplesTile {
   /** Bits per sample of the stored samples (8, 16 or 32). */
   bitsPerSample: number;
   /**
-   * Sample values in chunky (interleaved) row-major order: `Uint8Array` for
-   * 8-bit, `Uint16Array` for unsigned 16-bit, `Float32Array` for float data.
+   * Sample values in chunky (interleaved) row-major order. The concrete
+   * array type follows bits/sample format: Uint8/Int8 (8-bit and unpacked
+   * sub-byte), Uint16/Int16, Uint32/Int32, Float32 (incl. converted
+   * half-floats) or Float64.
    */
-  data: Uint8Array | Uint16Array | Float32Array;
+  data:
+    | Uint8Array
+    | Int8Array
+    | Uint16Array
+    | Int16Array
+    | Uint32Array
+    | Int32Array
+    | Float32Array
+    | Float64Array;
+  /**
+   * Effective sample format of `data` (half-floats report Float with
+   * `bitsPerSample` 32; sub-byte samples report Unsigned with 8).
+   */
+  sampleFormat?: SampleFormat;
+  /** ExtraSamples of the source (alpha channels beyond the colour samples). */
+  extraSamples?: number[];
 }
 
 /**

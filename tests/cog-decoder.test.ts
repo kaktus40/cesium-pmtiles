@@ -431,10 +431,12 @@ describe('COG decoder (test_imagery.cog.tif over HTTP Range)', () => {
     expect(bounds!.north).toBeLessThan(48.87);
   });
 
-  it('rejects Float32 decoding for 8-bit imagery COGs', async () => {
+  it('rejects Float32 decoding for multi-band imagery COGs', async () => {
+    // decodeCogTileFloat32 now accepts any numeric single-band layout
+    // (ints/floats), so the remaining hard rejection is multi-band input.
     const fetcher = new RangeFetcher();
     const url = `${baseUrl}/test_imagery.cog.tif`;
     const meta = await readCogMetadata(url, fetcher);
-    await expect(decodeCogTileFloat32(url, fetcher, meta, 0, 0)).rejects.toThrow(/32 bits/);
+    await expect(decodeCogTileFloat32(url, fetcher, meta, 0, 0)).rejects.toThrow(/single-band/);
   });
 });

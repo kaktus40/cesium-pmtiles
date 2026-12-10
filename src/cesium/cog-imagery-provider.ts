@@ -32,6 +32,10 @@
  *     size still meeting the request resolution is streamed.
  *   - All three band COGs must share grid, extent and CRS (true for
  *     Sentinel-2 band COGs of one acquisition); mismatch is a hard error.
+ *   - Phase 3+: with `cogWorkerDecoder`/`cogWorkerUrl`, both metadata
+ *     parsing and internal tile decompression run in a Web Worker
+ *     (`core/cog-worker.ts`); results return transferable. Without a
+ *     worker the same code paths run on the main thread.
  */
 
 import { readCogMetadata } from '../core/cog-decoder';
@@ -42,6 +46,7 @@ import {
 } from '../core/cog-geo';
 import { projectLonLat } from '../core/cog-projection';
 import { TiffMetadata } from '../core/cog-types';
+import { CogWorkerDecoder, createCogWorkerDecoder } from '../core/cog-worker';
 import { RangeFetcher } from '../core/range-fetcher';
 import {
   CogTileSampleCache,
@@ -84,6 +89,19 @@ export interface CogImageryProviderOptions {
   tileHeight?: number;
   /** Optional rectangle to clamp imagery (west, south, east, north in degrees). */
   rectangle?: { west: number; south: number; east: number; north: number };
+  /**
+   * Phase 3: decode internal COG tiles in a Web Worker instead of the main
+   * thread. Provide an existing decoder…
+   */
+  cogWorkerDecoder?: CogWorkerDecoder;
+  /**
+   * …or the URL of the built worker script (`dist/cog-worker.js`), from
+   * which a decoder (and worker) is created and owned by this provider.
+   * The worker fetches tiles itself (same CORS/Range requirements); results
+   * come back transferable (zero copy). `dispose()` terminates an
+   * internally created worker.
+   */
+  cogWorkerUrl?: string | URL;
 }
 
 /**
@@ -159,6 +177,9 @@ export class CogImageryProvider {
   private _bandMetadatas: TiffMetadata[] | null = null;
   private _initialized = false;
   private readonly _tileCache: CogTileSampleCache;
+  /** Off-main-thread tile decoder when Phase 3 worker mode is enabled. */
+  readonly workerDecoder?: CogWorkerDecoder;
+  private readonly _ownsWorkerDecoder: boolean;
 
   constructor(options: CogImageryProviderOptions) {
     const hasBands =
@@ -206,7 +227,27 @@ export class CogImageryProvider {
         )
       : this.tilingScheme.rectangle;
     this.errorEvent = new this.cesium.Event();
-    this._tileCache = new CogTileSampleCache(this.rangeFetcher);
+    this._ownsWorkerDecoder = !options.cogWorkerDecoder && options.cogWorkerUrl !== undefined;
+    this.workerDecoder =
+      options.cogWorkerDecoder ??
+      (options.cogWorkerUrl !== undefined
+        ? createCogWorkerDecoder(options.cogWorkerUrl)
+        : undefined);
+    const decoder = this.workerDecoder;
+    this._tileCache = new CogTileSampleCache(
+      this.rangeFetcher,
+      96,
+      decoder
+        ? (source, tx, ty) =>
+            decoder.decodeSamples(
+              source.url,
+              source.metadata,
+              tx * source.effTileW,
+              ty * source.effTileL,
+              source.overview,
+            )
+        : undefined,
+    );
 
     this.readyPromise = this.init().then(() => true);
   }
@@ -216,15 +257,20 @@ export class CogImageryProvider {
    * extent. Must complete (await `readyPromise`) before requesting images.
    * In bands mode this also validates that all three COGs share one grid.
    */
+  /** Read one COG's metadata in the worker when configured, else main thread. */
+  private readMetadata(url: string): Promise<TiffMetadata> {
+    return this.workerDecoder
+      ? this.workerDecoder.readMetadata(url)
+      : readCogMetadata(url, this.rangeFetcher);
+  }
+
   private async init(): Promise<void> {
     if (this._initialized) return;
 
     let primary: TiffMetadata;
     if (this.mode === 'bands') {
       const urls = [this.redUrl as string, this.greenUrl as string, this.blueUrl as string];
-      this._bandMetadatas = await Promise.all(
-        urls.map((u) => readCogMetadata(u, this.rangeFetcher)),
-      );
+      this._bandMetadatas = await Promise.all(urls.map((u) => this.readMetadata(u)));
       const [red, green, blue] = this._bandMetadatas as TiffMetadata[];
       primary = red as TiffMetadata;
       for (const [label, meta] of [['B03/green', green], ['B02/blue', blue]] as const) {
@@ -258,7 +304,7 @@ export class CogImageryProvider {
         }
       }
     } else {
-      primary = await readCogMetadata(this.url, this.rangeFetcher);
+      primary = await this.readMetadata(this.url);
     }
     this._metadata = primary;
 
@@ -288,6 +334,17 @@ export class CogImageryProvider {
           Math.min(bounds.north, maxLat),
         );
       }
+    }
+  }
+
+  /**
+   * Terminate the internally created decode worker (`cogWorkerUrl` mode).
+   * A caller-supplied `cogWorkerDecoder` is left running — its lifecycle
+   * belongs to the caller. Safe to call when no worker is configured.
+   */
+  dispose(): void {
+    if (this._ownsWorkerDecoder) {
+      this.workerDecoder?.dispose();
     }
   }
 

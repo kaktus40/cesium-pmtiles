@@ -17,6 +17,10 @@ export default defineConfig([
   {
     entry: {
       'pmtiles-sw': 'src/sw/pmtiles-sw.ts',
+      // Phase 3: standalone COG decode worker (`dist/cog-worker.js`), loaded
+      // with `new Worker(...)` by CogWorkerDecoder consumers. Classic-worker
+      // IIFE like the Service Worker bundle above.
+      'cog-worker': 'src/worker/cog-worker.ts',
     },
     format: ['iife'],
     outExtension() {

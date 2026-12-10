@@ -39,6 +39,9 @@ jobs:
           cp examples/cesium-demo/cog.html _site/cog.html
           # Synthetic COG test fixtures for the gallery's local-dataset links
           # (real public COGs are streamed remotely, never bundled).
+          # NOTE: examples/paris-cog/ (two ~48 MB real-data COGs) is deliberately
+          # NOT copied here — it lives only in the GitHub repository, where the
+          # 100 MB per-file limit applies but the Pages size budget does not.
           cp examples/COG/test_*.tif _site/cog/
           cp dist/pmtiles-sw.js _site/pmtiles-sw.js
           cp -r dist/* _site/dist/

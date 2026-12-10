@@ -180,6 +180,7 @@
         PMTilesImageryProvider,
         CogImageryProvider,
         CogTerrainProvider,
+        createCogWorkerDecoder,
         RangeFetcher,
         getCogBounds,
         readCogMetadata,
@@ -231,17 +232,28 @@
       // integration modes can be compared from paris.html. Ignored in COG
       // mode, which never registers the Service Worker.
       const forceDirectProviders = params.get('sw') === 'off';
+      // Phase 3: `?worker=1` decodes COG tiles (+ metadata) in a Web Worker
+      // (./dist/cog-worker.js, served like every other dist asset). COG
+      // terrain is heightmap-only (quantized-mesh generation on the fly was
+      // removed — mesh simplification per tile proved impractical).
+      const cogWorkerEnabled = params.get('worker') === '1';
+      const cogWorkerDecoder = cogWorkerEnabled
+        ? createCogWorkerDecoder(new URL('./dist/cog-worker.js', window.location.href))
+        : undefined;
       // HUD phase badge: the same viewer serves both phases — Phase 1
       // (Paris PMTiles, the default) and Phase 2 (COG streaming, selected by
       // any `?cog*=` parameter). Colour the badge by phase so the current
       // mode is obvious before Cesium has even loaded.
       const phaseBadgeEl = document.getElementById('phaseBadge');
       const isCogMode = Boolean(cogUrl || cogTerrainUrl || cogBandsMode);
+      const isPhase3 = isCogMode && cogWorkerEnabled;
       if (phaseBadgeEl) {
-        phaseBadgeEl.textContent = isCogMode
-          ? 'PHASE 2 · COG STREAMING'
-          : 'PHASE 1 · PARIS PMTILES';
-        phaseBadgeEl.style.background = isCogMode ? '#a7f3d0' : '#7dd3fc';
+        phaseBadgeEl.textContent = isPhase3
+          ? 'PHASE 3 · COG WEB WORKER DECODING'
+          : isCogMode
+            ? 'PHASE 2 · COG STREAMING'
+            : 'PHASE 1 · PARIS PMTILES';
+        phaseBadgeEl.style.background = isPhase3 ? '#fde68a' : isCogMode ? '#a7f3d0' : '#7dd3fc';
       }
       // Remote COGs (`?cog=<absolute-url>`) are used exactly as given: this
       // demo deliberately has NO proxy, so the very same pages run unchanged
@@ -530,6 +542,7 @@
                 rangeFetcher: cogFetcher,
                 minimumLevel: 0,
                 maximumLevel: 18,
+                ...(cogWorkerDecoder ? { cogWorkerDecoder } : {}),
               })
             : new CogImageryProvider({
                 url: cogProviderUrl,
@@ -537,6 +550,7 @@
                 rangeFetcher: cogFetcher,
                 minimumLevel: 0,
                 maximumLevel: 18,
+                ...(cogWorkerDecoder ? { cogWorkerDecoder } : {}),
               });
           await cogProvider.readyPromise;
           if (cogBandsMode) {
@@ -692,7 +706,7 @@
           }
         }
 
-        // COG terrain mode: stream DEM heights from a Float32 COG via HTTP Range.
+        // COG terrain mode: stream DEM heights from a numeric COG (Float32 recommended) via HTTP Range.
         // Usage: http://127.0.0.1:8081/?cogTerrain=cog/test_terrain.cog.tif
         // Combine with ?cog=cog/test_imagery.cog.tif to drape the matching
         // imagery COG over the same extent (both test COGs share one extent).
@@ -701,6 +715,7 @@
             url: cogTerrainProviderUrl,
             cesium: Cesium,
             rangeFetcher: new RangeFetcher(),
+            ...(cogWorkerDecoder ? { cogWorkerDecoder } : {}),
           });
           await cogTerrainProvider.readyPromise;
           viewer.terrainProvider = cogTerrainProvider;
@@ -744,6 +759,8 @@
               '(DevTools → Network shows 206 responses on the proxied file). ' +
               (cogLegendText ||
                 'Add ?cog=<imagery COG URL> to drape imagery on this terrain.');
+          statusEl.textContent +=
+            ` Terrain: heightmap; tile decoding: ${cogWorkerEnabled ? 'Web Worker' : 'main thread'}.`;
         }
 
         // COG mode has no 3D buildings dataset: skip the buildings tileset

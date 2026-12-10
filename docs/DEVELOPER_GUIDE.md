@@ -45,12 +45,16 @@ Service Worker
 | [archive.ts](../src/core/archive.ts) | Reads a single `.pmtiles` file (16 KiB initial read, `root_dir`/`leaf_dirs` decoding, bounded 256-entry LRU cache, `412` ETag invalidation). |
 | [subtileset-resolver.ts](../src/core/subtileset-resolver.ts) | Resolves 3D Tiles 1.1 `sub/*.json` from **3 sources**: inline `json_metadata.subtilesets`, HTTP Range SQLite (`meta_sqlite` + `createSqlJsHttpvfsAdapter`), or static `sub/*.json` files. |
 | [sharded-source.ts](../src/core/sharded-source.ts) | Main entry point: loads `.pmtiles` or `.shards.json`, routes tiles by `x % shard_count`, and handles `yScheme` (`'tms'` vs `'xyz'`). |
-| [cog-types.ts](../src/core/cog-types.ts) | COG/TIFF interfaces & constants (`TiffMetadata`, `CogOverview`, compressions, sample formats). |
-| [cog-ifd.ts](../src/core/cog-ifd.ts) | TIFF header/IFD parsing primitives (little-endian readers, inline-vs-offset tag values). |
-| [cog-decompress.ts](../src/core/cog-decompress.ts) | COG tile decompression: None (1), LZW (5, TIFF variant), Deflate (8) via `DecompressionStream`, PackBits (32773). |
-| [cog-predictor.ts](../src/core/cog-predictor.ts) | Undoes TIFF predictors 2 (integer differencing) and 3 (floating-point byte planes). |
+| [cog-types.ts](../src/core/cog-types.ts) | COG/TIFF interfaces & constants (`TiffMetadata`, `CogOverview`, layout/endian/BigTIFF fields, compressions, photometrics, sample formats). |
+| [cog-ifd.ts](../src/core/cog-ifd.ts) | TIFF header/IFD parsing primitives: classic (magic 42) and BigTIFF (43), either byte order, 12- or 20-byte entries, inline (4/8-byte) vs. offset tag values. |
+| [cog-decompress.ts](../src/core/cog-decompress.ts) | Stream tile decompression: None (1), LZW (5, TIFF variant), Deflate (8/32946) and ZSTD (50000, where offered) via `DecompressionStream`, PackBits (32773); precise errors for LZMA/exotic codes. |
+| [cog-image-codecs.ts](../src/core/cog-image-codecs.ts) | JPEG (7/OJPEG 6, incl. tag-347 table splicing) and WebP (50001) tiles via browser/worker `createImageBitmap` + `OffscreenCanvas`. |
+| [cog-predictor.ts](../src/core/cog-predictor.ts) | Undoes TIFF predictors 2 (integer differencing, incl. 64-bit samples) and 3 (floating-point byte planes, any sample count / either planar layout / either byte order). |
 | [cog-geo.ts](../src/core/cog-geo.ts) | COG georeferencing (bounds, extent → pixels) and overview-level selection (`selectOverview`). |
-| [cog-decoder.ts](../src/core/cog-decoder.ts) | COG orchestration: `readCogMetadata`, `decodeCogTile` (RGBA), `decodeCogTileFloat32` (heights). See §6. |
+| [cog-samples.ts](../src/core/cog-samples.ts) | Typed-sample block fetching for tiled/stripped, chunky/planar-separate files: Range fetch, decompress/image-decode, predictor undo, de-interleaving, endian-aware typed conversion (sub-byte → Float64/half-float). |
+| [cog-rgba.ts](../src/core/cog-rgba.ts) | Samples→RGBA conversion (palette/gray/gray+alpha/RGB(A)/CMYK/YCbCr/CIE-Lab); re-exported from `cog-samples.ts`. |
+| [cog-worker.ts](../src/core/cog-worker.ts) | Phase 3 Web Worker protocol + client: `metadata`/`samples`/`float32` jobs, transferable results, extended sample-format rebuild. Entry point: [`src/worker/cog-worker.ts`](../src/worker/cog-worker.ts) → `dist/cog-worker.js`. |
+| [cog-decoder.ts](../src/core/cog-decoder.ts) | COG orchestration: `readCogMetadata` (classic/BigTIFF, either endian, tiled/stripped, per-level codec fields), `decodeCogTile` (RGBA), `decodeCogTileFloat32` (any numeric single-band → heights). See §6. |
 
 ### Layer 2: CesiumJS Integration (`src/sw/` & `src/cesium/`)
 
@@ -62,8 +66,8 @@ Service Worker
   - [resource-hook.ts](../src/cesium/resource-hook.ts): `installPMTilesResourceHook` for `pmtiles://<alias>/...` URLs.
   - [building-style.ts](../src/cesium/building-style.ts): `createBuildingStyleShader(...)` — builds a `Cesium3DTileStyle` (height gradient, `COLOR_0` metadata) + a `CustomShader` that blends draped imagery over vertex colors. Exposes `setDrapeAlpha()` and `setDrapingEnabled()`.
   - [offline-viewer.ts](../src/cesium/offline-viewer.ts): `createOfflineViewer(...)` — builds a Cesium `Viewer` configured for fully local/air-gapped operation (no ion token, no default basemap, no external geocoder).
-  - [cog-imagery-provider.ts](../src/cesium/cog-imagery-provider.ts): `CogImageryProvider` — streams 8-bit imagery directly from a COG (Range + overviews). See §6.
-  - [cog-terrain-provider.ts](../src/cesium/cog-terrain-provider.ts): `CogTerrainProvider` — streams Float32 DEM heights from a COG into `HeightmapTerrainData`. See §6.4.
+  - [cog-imagery-provider.ts](../src/cesium/cog-imagery-provider.ts): `CogImageryProvider` — streams imagery directly from a COG/TIFF (Range + overviews); optional worker metadata + tile decode. See §6.
+  - [cog-terrain-provider.ts](../src/cesium/cog-terrain-provider.ts): `CogTerrainProvider` — streams numeric single-band DEM heights (Float32 recommended) into `HeightmapTerrainData` (heightmap-only; on-the-fly quantized-mesh generation was removed as impractical in the browser); optional worker metadata + decode. See §6.4/§6.12.
 
 ---
 
@@ -81,6 +85,10 @@ npm test
 
 # 4. Run tests in watch mode
 npm run test:watch
+
+# 5. Automated browser validation (needs the build above + a Chromium/Chrome binary;
+#    CHROMIUM_PATH overrides detection). Exits non-zero on any failed check.
+npm run validate:browser
 ```
 
 ### Generated Files (`dist/`) & GitHub Actions CI
@@ -89,6 +97,7 @@ npm run test:watch
 - `dist/core/index.js` + `dist/core/index.d.ts` (DOM-free core)
 - `dist/cesium/index.js` + `dist/cesium/index.d.ts` (direct providers)
 - `dist/pmtiles-sw.js` (standalone IIFE Service Worker)
+- `dist/cog-worker.js` (standalone IIFE COG decode/metadata Web Worker; serve it at the `cogWorkerUrl` path)
 
 The [ci.yml](../.github/workflows/ci.yml) workflow automatically runs these checks and uploads `dist/` as a downloadable GitHub Actions artifact (`cesium-pmtiles-dist`), while [release.yml](../.github/workflows/release.yml) creates a GitHub Release (and publishes to npm when `NPM_TOKEN` is configured) on `v*` tags.
 
@@ -178,8 +187,8 @@ Think of a book with a detailed table of contents at the front: you read the ind
 
 Before COGs, showing aerial imagery in CesiumJS meant pre-cutting it into thousands of PNG/WebP files (`{z}/{x}/{y}.png`) and hosting a tile pyramid. With a COG you keep **one `.tif` file**; the static server only needs HTTP `Range` + CORS. cesium-pmtiles ships two providers for this:
 
-- **`CogImageryProvider`** (`src/cesium/cog-imagery-provider.ts`) — 8-bit RGB/grayscale COGs → `ImageBitmap` tiles.
-- **`CogTerrainProvider`** (`src/cesium/cog-terrain-provider.ts`) — single-band Float32 DEM COGs → `HeightmapTerrainData`.
+- **`CogImageryProvider`** (`src/cesium/cog-imagery-provider.ts`) — COG/TIFF imagery (grayscale, RGB(A), palette, CMYK, …) → `ImageBitmap` tiles.
+- **`CogTerrainProvider`** (`src/cesium/cog-terrain-provider.ts`) — single-band numeric DEM COGs/TIFFs (Float32 recommended) → `HeightmapTerrainData`.
 
 Both work in Mode B (direct providers, no Service Worker) and in workers.
 
@@ -189,55 +198,63 @@ The code is split by responsibility under `src/core/` (pure TypeScript, no DOM/C
 
 | Module | Role |
 | :--- | :--- |
-| `cog-ifd.ts` | TIFF header + IFD parsing (little-endian readers, inline vs. offset tag values). |
-| `cog-decompress.ts` | Tile block decompression: None (1), Deflate (8) via `DecompressionStream`, PackBits (32773). |
-| `cog-predictor.ts` | Undo TIFF predictors (2 = integer differencing, 3 = floating-point). |
+| `cog-ifd.ts` | TIFF header + IFD parsing for classic/BigTIFF in either byte order (entry size and inline-value size follow the flavour), inline vs. offset tag values. |
+| `cog-decompress.ts` | Stream block decompression: None (1), LZW (5), Deflate (8/32946), PackBits (32773), ZSTD (50000) where the runtime offers it. |
+| `cog-image-codecs.ts` | JPEG/WebP image-codec tiles via `createImageBitmap` (tag-347 JPEG table splicing). |
+| `cog-predictor.ts` | Undo TIFF predictors (2 = integer differencing, 3 = floating-point byte planes for any sample count/layout). |
 | `cog-geo.ts` | Georeferencing math (bounds, extent → pixels) + overview selection. |
-| `cog-decoder.ts` | Orchestration: `readCogMetadata` (fetches IFDs/tag arrays beyond the initial 8 KiB window on demand, incl. GeoKeys -> `metadata.crs`), `decodeCogTile` (RGBA, incl. palette/16-bit), `decodeCogTileFloat32` (heights). |
-| `cog-samples.ts` | Typed-sample tile fetching (`decodeCogTileSamples`, predictor undo at sample width) + samples->RGBA conversion. |
+| `cog-decoder.ts` | Orchestration: `readCogMetadata` (fetches IFDs/tag arrays beyond the initial 8 KiB window on demand, incl. GeoKeys -> `metadata.crs`; per-level layout/codec/endian copied to overviews), `decodeCogTile` (RGBA), `decodeCogTileFloat32` (any numeric single-band → heights). |
+| `cog-samples.ts` | Typed-sample block fetching (`decodeCogTileSamples`): tiled/stripped × chunky/planar-separate, endian-aware conversion to every supported typed array, samples→RGBA conversion. |
+| `cog-worker.ts` / `../worker/cog-worker.ts` | Phase 3 worker protocol/client (`metadata`/`samples`/`float32` jobs) and the thin built-worker entry. |
 | `cog-projection.ts` | GeoKey parsing and lon/lat <-> native CRS math (UTM/transverse Mercator series, EPSG:3857). |
 | `cog-resample.ts` | Bilinear sampling + 16-bit stretch helpers (pure, unit-tested). |
 | `../cesium/cog-rasterizer.ts` | Per-pixel reprojection rendering: decoded-tile cache, bbox tile loading, RGBA composition for single/bands modes. |
 | `cog-types.ts` | Shared interfaces (`TiffMetadata`, `CogOverview`, `DecodedTile`, `DecodedFloatTile`). |
 
-**Step 1 — TIFF header (8 bytes).** Byte order (`II` = little-endian; big-endian `MM` is rejected), magic `42`, offset of the first IFD.
+**Step 1 — TIFF header (8 bytes classic, 16 bytes BigTIFF).** Byte order (`II` little-endian / `MM` big-endian — **both supported**), magic `42` (classic, 32-bit offsets) or `43` (BigTIFF, 64-bit offsets/counts), then the offset of the first IFD. `parseTiffHeader` (`cog-ifd.ts`) returns the byte order plus the flavour-dependent entry/inline sizes.
 
-**Step 2 — IFDs.** Each IFD is a directory of 12-byte entries (tag, type, count, value-or-offset). Values totalling ≤ 4 bytes are stored *inline* in the entry; larger arrays (tile offsets…) live at the file offset given by the entry. GDAL COGs chain reduced-resolution IFDs through the *next-IFD pointer* (overview IFDs carry tag 254 = 1); `readCogMetadata` walks that chain into `metadata.overviews`.
+**Step 2 — IFDs.** A classic IFD entry is 12 bytes (tag, type, count, value-or-offset); a BigTIFF entry is 20 bytes with 64-bit count/value fields. Values totalling ≤ 4 bytes (classic) or ≤ 8 bytes (BigTIFF) are stored *inline* in the entry; larger arrays (tile offsets…) live at the file offset given by the entry. GDAL COGs chain reduced-resolution IFDs through the *next-IFD pointer* (overview IFDs carry tag 254 = 1); `readCogMetadata` walks that chain into `metadata.overviews`, copying each level's own layout, compression, photometric, planar configuration, bits, predictor, sample format, endianness and JPEG tables so overviews may use different codecs than the main IFD.
 
-**Step 3 — Locate internal tiles.** Tiled TIFF tags: **322** (TileWidth), **323** (TileLength), **324** (TileOffsets), **325** (TileByteCounts). (Not 330–333 — those are a common mix-up with another TIFF variant.)
+**Step 3 — Locate internal blocks.** Two layouts exist:
+- **Tiled**: tags **322** (TileWidth), **323** (TileLength), **324** (TileOffsets), **325** (TileByteCounts). (Not 330–333 — those are a common mix-up with another TIFF variant.)
+- **Stripped**: tags **273** (StripOffsets), **278** (RowsPerStrip), **279** (StripByteCounts); a “block” is the full image width × rows-per-strip (the last strip may be shorter).
 
-**Step 4 — Fetch, decompress, un-predict, convert.** For each Cesium tile, the provider computes which internal tiles overlap, fetches only those byte ranges, decompresses, undoes the predictor, then converts to RGBA bytes (imagery) or Float32 heights (terrain).
+Samples are then either **chunky** (all channels of a pixel together: R G B R G B…) or **planar-separate** (one whole plane of blocks per channel, stored plane-major: all blocks of plane 0, then plane 1…). `TiffMetadata.layout`/`littleEndian`/`isBigTiff` record the flavour; de-interleaving to chunky order happens in `cog-samples.ts`.
+
+**Step 4 — Fetch, decompress, un-predict, convert.** For each Cesium tile, the provider computes which internal tiles overlap, fetches only those byte ranges, decompresses (stream codecs, or the browser image decoder for JPEG/WebP — these store finished pixels and are never predictor-undone), undoes the predictor, de-interleaves planes, reinterprets bytes in the file's byte order as typed samples, then converts to RGBA bytes (imagery) or Float32 heights (terrain).
 
 **Predictors (tag 317)** — smooth data compresses better as *differences*:
 - **1 = none**: samples stored directly.
-- **2 = horizontal differencing** (integers): each sample stores `value − previous sample`; decoding is a per-row cumulative sum with stride = samples-per-pixel.
-- **3 = floating-point predictor** (Float32 DEMs): each row's floats are split into 4 byte *planes* (all most-significant bytes first, then the next plane, …), the planes are concatenated and differenced as one byte stream. Decoding = cumulative-sum the row, then scatter planes back into little-endian floats. Verified byte-for-byte against GDAL files generated with `-co PREDICTOR=3` (see `tests/cog-decoder.test.ts`).
+- **2 = horizontal differencing** (integers): each sample stores `value − previous sample`; decoding is a per-row cumulative sum with stride = samples-per-pixel (chunky) or 1 (inside one plane). Big-endian blocks are byte-swapped to little-endian first; 64-bit samples use a `BigUint64Array` cumulative sum.
+- **3 = floating-point predictor** (float DEM/imagery): each row's floats are split into byte *planes* (all most-significant bytes first, then the next plane, …), the planes are concatenated and differenced as one byte stream. Decoding = cumulative-sum the row with stride = samples-per-pixel (chunky) or 1 (planar-separate), then scatter planes back; the output is normalised to little-endian bytes regardless of file byte order. Works for Float32/Float64/half-floats and any sample count. Verified byte-for-byte against GDAL files generated with `-co PREDICTOR=3` (see `tests/cog-decoder.test.ts`, `tests/cog-all-tiffs.test.ts`).
 
 **Overview selection** (`selectOverview` in `cog-geo.ts`): given a desired pixel width across the whole image, pick the *coarsest* resolution (full or overview) that still meets it — never under-samples, never wastefully fetches full resolution when zoomed out. Example (full = 1024, overviews = [512, 256]): desired 800 → full; 300 → 512; 100 → 256.
 
-### 6.4 The terrain path (Float32 DEM → Cesium heightmap)
+### 6.4 The terrain path (numeric DEM → Cesium heightmap)
 
 `CogTerrainProvider` works in Cesium's `GeographicTilingScheme` (like `PMTilesTerrainProvider`):
 
-1. `init()` validates single-band Float32 + EPSG:4326 georeferencing (tags 33550/33922), then registers `TileAvailability` for every tile intersecting the COG extent, up to a max level derived from the COG pixel size.
-2. `requestTileGeometry(x, y, level)` maps the Cesium tile rectangle to COG pixels (`cogExtentToPixels`), picks the overview matching the zoom, stitches the covering internal Float32 tiles into a local grid, and bilinearly resamples onto a 65×65 (configurable) grid.
-3. It returns `Cesium.HeightmapTerrainData`. Cesium's heightmap convention (verified in its `createVerticesFromHeightmap` worker: `latitude = north − granularityY * row`) is *row 0 = north edge, rows southward* — identical to COG pixel order, so no flip is needed.
+1. `initialize()` validates single-band **numeric** samples (any supported depth/format — Float32 recommended) + EPSG:4326 georeferencing (tags 33550/33922; projected DEMs are rejected with a reproject instruction), then registers `TileAvailability` for every tile intersecting the COG extent, up to a max level derived from the COG pixel size. In worker mode the metadata parse itself runs in the worker.
+2. `requestTileGeometry(x, y, level)` maps the Cesium tile rectangle to COG pixels (`cogExtentToPixels`), picks the overview matching the zoom, stitches the covering internal blocks into a local grid (via `decodeCogTileFloat32`, which converts any numeric single-band samples to Float32 — in the worker when configured), and bilinearly resamples onto a 65×65 (configurable) grid.
+3. It returns `Cesium.HeightmapTerrainData` (the only COG terrain encoding — see §6.12). Cesium's heightmap convention (verified in its `createVerticesFromHeightmap` worker: `latitude = north − granularityY * row`) is *row 0 = north edge, rows southward* — identical to COG pixel order, so no flip is needed.
 4. No-data samples (GDAL_NODATA tag 42113, or NaN) are excluded from bilinear weights (renormalised); fully missing samples fall back to the tile minimum height, so partial DEM coverage degrades to a flat skirt instead of spikes.
 
 ### 6.5 Support matrix (current)
 
 | Capability | Status |
 | :--- | :--- |
-| Compression: None (1), LZW (5), Deflate (8), PackBits (32773) | ✅ Supported (Deflate via `DecompressionStream`) |
-| Compression: LZW (5, GDAL COG default) | ✅ Supported (TIFF variant, MSB-first) |
-| Predictor 1 (none) / 2 (integers) / 3 (Float32) | ✅ Supported (3: single-band Float32) |
-| Imagery: 8-bit RGB / grayscale | ✅ `CogImageryProvider` |
-| Imagery: 8-bit paletted (ColorMap tag 320) | ✅ Palette lookup in `convertTileToRgba` (e.g. ESA WorldCover) |
-| Terrain: Float32 single-band DEM | ✅ `CogTerrainProvider` |
-| 16-bit samples | ❌ Not yet |
-| Overviews (IFD chain) + per-zoom selection | ✅ Supported |
-| Georeferencing | ✅ EPSG:4326 via tags 33550/33922 (exact); linear fallback for imagery |
-| Byte order | Little-endian (`II`) only |
+| Flavours: classic TIFF (42) + BigTIFF (43), little/big-endian | ✅ Both flavours and byte orders supported (`parseTiffHeader`) |
+| Layouts: tiled + stripped; chunky + planar-separate | ✅ Supported (plane-major blocks de-interleaved in `cog-samples.ts`) |
+| Compression: None (1), LZW (5), Deflate (8/32946), PackBits (32773) | ✅ Supported (Deflate via `DecompressionStream`) |
+| Compression: JPEG (7/OJPEG 6) + WebP (50001) | ✅ Browser/worker `createImageBitmap` (`cog-image-codecs.ts`, tag-347 splicing); explicit error under Node |
+| Compression: ZSTD (50000) | ⚠️ Where the runtime exposes `DecompressionStream('zstd')`; otherwise an explicit ZSTD error |
+| Compression: CCITT fax (2/3/4, 32771), LZMA (34925), others | ❌ Recognised, currently fail with a precise re-encode error (never silent garbage) |
+| Predictor 1 / 2 / 3 | ✅ Supported (3: any sample count, chunky or planar, either byte order, Float32/64/half) |
+| Samples: 1/2/4-bit, 8/16/32/64-bit int (signed/unsigned), Float32/64, half-float | ✅ Supported (uniform depth per level; half → Float32; 64-bit ints → Float64 numbers) |
+| Imagery: grayscale, gray+alpha, RGB(A), palette (320), CMYK, YCbCr, CIE-Lab | ✅ `convertTileToRgba` / `cog-rasterizer.ts` compose RGBA |
+| Terrain: numeric single-band EPSG:4326 DEM (Float32 recommended) | ✅ `CogTerrainProvider` (heightmap) |
+| Overviews (IFD chain) + per-zoom selection | ✅ Supported, incl. per-level codec/endian overrides |
+| Georeferencing | ✅ EPSG:4326 via tags 33550/33922 (exact) + projected imagery via GeoKeys; terrain requires EPSG:4326 |
 
 ### 6.6 Full usage examples
 
@@ -266,7 +283,7 @@ const imagery = new CogImageryProvider({
 await imagery.readyPromise;
 viewer.imageryLayers.addImageryProvider(imagery);
 
-// Terrain DEM COG (single-band Float32)
+// Terrain DEM COG (single-band numeric, EPSG:4326; Float32 recommended)
 const terrain = new CogTerrainProvider({
   url: './data/dem.cog.tif',
   cesium: Cesium,
@@ -344,7 +361,23 @@ curl -s -o /dev/null -w "%{http_code}\n" -H "Range: bytes=0-1023" \
   http://127.0.0.1:18081/cog/test_terrain.cog.tif   # expect 206
 ```
 
-Then open `http://127.0.0.1:18081/viewer.html?cog=cog/test_imagery.cog.tif&cogTerrain=cog/test_terrain.cog.tif` — terrain COG at the bottom, imagery draped on the same extent. Automated coverage: `tests/cog-decoder.test.ts` (metadata, Deflate, predictors 1 & 3, overview selection, error cases) runs against these very files over a real HTTP 206 server. For a quick no-browser comparison of the comparable Phase 2 modes, run `node examples/step2-cog-smoke.mjs` (after `npm run build`): it serves the same fixtures locally and prints Range-request counts/bytes for single-file imagery vs the three-band composite vs Float32 terrain.
+### All-TIFF fixtures (GDAL-generated, 64×64, EPSG:4326)
+
+`examples/generate-tiff-fixtures.py` regenerates 23 small fixtures into `examples/COG/test_*.tif` (every pixel follows a closed-form formula in that script's `sources()`, which the tests assert exactly):
+
+| Group | Files | Proves |
+| :--- | :--- | :--- |
+| Layouts | `test_tiled_planar`, `test_stripped_planar`, `test_stripped_chunky`, `test_stripped_gray` | planar-separate de-interleaving, stripped blocks |
+| Endian / flavour | `test_bigendian`, `test_bigtiff`, `test_bigtiff_be` | `MM` classic, BigTIFF LE, BigTIFF+BE+predictor 3 |
+| Predictor 3 multi-sample | `test_predictor3_rgb`, `test_predictor3_planar` | chunky + planar float predictor, byte-exact |
+| Terrain sample formats | `test_terrain_float64`, `test_terrain_int16`, `test_half_float` | Float64/Int16/half → Float32 heights via `decodeCogTileFloat32` + providers |
+| Other sample formats | `test_tiff_uint32`, `test_int8`, `test_1bit` | Uint32/Int8 signedness, 1-bit unpacking |
+| Photometrics | `test_cmyk`, `test_rgba`, `test_gray_alpha` | CMYK→RGB, RGB+alpha, gray+alpha RGBA conversion |
+| Image/stream codecs | `test_jpeg` (YCbCr, tag 347), `test_webp` (lossless), `test_zstd`, `test_lzma`, `test_ccitt4` | browser codecs + explicit-error paths |
+
+Automated coverage: `tests/cog-all-tiffs.test.ts` (exact values over HTTP 206; JPEG/WebP assert the Node `createImageBitmap` error, ZSTD/LZMA/CCITT assert precise codec errors, plus worker `readMetadata` + Int16 heightmap terrain through a fake Cesium), `tests/cog-decoder.test.ts` (metadata, Deflate/LZW, predictors 1–3, overviews, error cases), and `npm run validate:browser` (real Chromium: worker + JPEG/WebP + both providers). Regenerate fixtures with `python3 examples/generate-tiff-fixtures.py` (needs GDAL/Python `osgeo`; delete stray `*.aux.xml` afterwards — the script documents this).
+
+Then open `http://127.0.0.1:18081/viewer.html?cog=cog/test_imagery.cog.tif&cogTerrain=cog/test_terrain.cog.tif` — terrain COG at the bottom, imagery draped on the same extent. For a quick no-browser comparison of the comparable Phase 2 modes, run `node examples/step2-cog-smoke.mjs` (after `npm run build`): it serves the same fixtures locally and prints Range-request counts/bytes for single-file imagery vs the three-band composite vs Float32 terrain. `node examples/step3-cog-worker-smoke.mjs` compares worker-vs-direct decoding (byte-identical, same Range traffic) and reports the heightmap payload size.
 
 ### 6.10 Real public COGs (tested against the live files)
 
@@ -373,9 +406,28 @@ URLs follow predictable patterns (SW-corner coordinates in the name): `https://c
 Real satellite COGs (Sentinel-2 L2A) differ from the geographic 8-bit COGs of §6.1-6.10 in three ways, each now handled:
 
 1. **Projected CRS.** `ModelPixelScale`/`ModelTiepoint` are in UTM metres and the CRS is declared only in the GeoKey directory (tag 34735 SHORT + tag 34736 DOUBLE parameters). `readCogMetadata` parses both into `TiffMetadata.crs` via `crsFromGeoKeys` (`cog-projection.ts`): model type 1024, projected EPSG key 3072 (32601-32660 / 32701-32760 map to UTM presets; 3857 to WebMercator), and — for user-defined CRS (32767) — explicit transverse Mercator keys 3074/3079/3080/3081/3082/3091. Unknown projected CRS yield kind `unsupported`, and providers reject them with a clear error instead of treating metres as degrees. `origin.lon/lat`/`pixelScale` keep their names but now carry **native units**. Conversions lon/lat <-> native use the EPSG Guidance Note 7-2 transverse Mercator series (`projectLonLat`/`unprojectToLonLat`, millimetre-accurate inside a UTM zone; unit tests compare against PROJ/GDAL reference points, e.g. (2.35E, 48.85N) -> E 452314.89 / N 5410984.89 in EPSG:32631, and round-trip to <1e-7 degrees). `getCogLonLatBounds` edge-samples the native rectangle for Cesium's `provider.rectangle`; `CogTerrainProvider` refuses non-geographic CRS explicitly (reproject DEMs to EPSG:4326 first).
-2. **16-bit samples.** `decodeCogTile` now converts unsigned 16-bit chunky RGB/grayscale (predictor 2 already undid differences on `Uint16Array` views in `cog-predictor.ts`; the caller previously forced 8 bits). The new `decodeCogTileSamples` returns raw typed samples (`Uint8Array`/`Uint16Array`/`Float32Array`) with predictor undo and layout conversion in one place (`fetchTypedTileSamples`/`bytesToTypedSamples` in `cog-samples.ts`); `decodeCogTile` builds RGBA on top with an optional `uint16StretchMax` ceiling (default 65535 full range, see `sampleToByte` in `cog-resample.ts`). Separate-planar COGs are rejected with an explanation (GDAL COGs are chunky).
+2. **16-bit samples.** `decodeCogTile` converts unsigned 16-bit chunky RGB/grayscale (predictor 2 undoes differences on `Uint16Array` views in `cog-predictor.ts`). `decodeCogTileSamples` returns raw typed samples (now `Uint8/Int8/Uint16/Int16/Uint32/Int32/Float32/Float64Array`, sub-byte unpacked to `Uint8Array`) with predictor undo, planar de-interleaving and endian-aware conversion in one place (`fetchTypedTileSamples`/`bytesToTypedSamples` in `cog-samples.ts`); `decodeCogTile` builds RGBA on top with an optional `uint16StretchMax` ceiling (default 65535 full range, see `sampleToByte` in `cog-resample.ts`). Planar-separate COGs are de-interleaved plane-major to chunky order (§6.13).
 3. **Bands as separate COGs.** `CogImageryProvider` accepts `{redUrl, greenUrl, blueUrl, uint16StretchMax}` ("bands mode") for natural colour from Sentinel-2 B04/B03/B02. Init validates single-band COGs sharing dimensions, origin, pixel size and CRS. Rendering is unified in `cog-rasterizer.ts` for both modes: the provider projects every output pixel WebMercator -> lon/lat -> native metres, selects per-source overviews by native pixel size (`selectOverviewByNativePixelSize`; target resolution derives from the Cesium level: degrees via 156543.03392/2^level/111320, metres with a cos(latitude) factor), streams only overlapping internal tiles through a 96-entry decoded-tile cache (1-pixel margin for bilinear corners), then composeRasterTile resamples: bilinear with no-data corners replaced by the centre value, no-data/outside pixels transparent, palettes nearest-neighbour.
 
 **Live verification (5 Aug 2024, tile 31UDP, 0% cloud, bucket `sentinel-cogs`, CORS `*`):** B04/B03/B02 are 10980x10980 uint16 DEFLATE predictor-2 COGs in EPSG:32631 (98.3/95.5/93.8 MB; TCI.tif 143.9 MB, 8-bit RGB). Our decoder matches GDAL exactly at lon/lat (2.35, 48.65): TCI RGB = 112/71/37 and B04 sample = 1098. (The 2024-08-30 acquisition is 100% cloud — its all-white TCI is the data, not a bug; the `sentinel-2-c1-l2a` collection's TCI conversions were likewise observed blank, hence the classic `sentinel-2-l2a` collection.)
 
 **New fixtures & tests:** `test_imagery16.cog.tif` (16-bit RGB, predictor 2) and `test_s2_{red,green,blue}.cog.tif` (uint16 bands, EPSG:32631, DEFLATE+predictor 2, 10 m pixels, nodata-0 patch) in `examples/COG/`; `tests/cog-projection.test.ts` (TM vs PROJ references, GeoKey parsing incl. double-parameter and unsupported cases, bilinear/stretch helpers) and additions to `tests/cog-decoder.test.ts` (16-bit RGB exact pixels, UTM metadata + uint16 samples exact values, three-band composition incl. nodata transparency, provider bands-mode rectangle from UTM bounds).
+
+### 6.12 Phase 3 — Web Worker decoding
+
+**Worker protocol (`src/core/cog-worker.ts`, entry `src/worker/cog-worker.ts` → `dist/cog-worker.js`).** Providers accept a `CogWorkerDecoder` (existing instance, shareable between imagery and terrain) or `cogWorkerUrl` (owned worker). Jobs are `{id, kind, url, metadata, overview, tileX, tileY}` with `kind` = `metadata` | `samples` | `float32`; `runCogWorkerJob` (worker side, pure and Node-testable) calls `readCogMetadata` (metadata jobs), `decodeCogTileSamples` or `decodeCogTileFloat32` with a worker-local `RangeFetcher` and returns the tile in a standalone `ArrayBuffer` posted with transfer — zero-copy handback (`sampleFormat`/`bitsPerSample` ride along so the client rebuilds the exact typed array, incl. Int8/16/32 and Float64). Metadata is cloned per tile job (plain JSON-shaped data; thousands of offset numbers worst case, dwarfed by the tile decode). When a worker is configured, **both providers parse metadata in the worker** via `CogWorkerDecoder.readMetadata` (imagery single + bands, terrain) and swap only their tile loader/cache injection (`CogTileSampleCache` third constructor argument / `CogTileLoader`) or `decodeCogTileFloat32` call; without a worker everything stays on the main thread. Errors return as `{ok:false,error}` and reject only their own job. tsup builds the worker as a second IIFE entry next to `pmtiles-sw.js`; the demo passes `?worker=1` → `new URL('./dist/cog-worker.js', location)` and GitHub Pages ships it via the existing `cp -r dist/*` step — no server change needed. JPEG/WebP tiles also decode in the worker (it has `createImageBitmap`).
+
+**Heightmap-only COG terrain.** `CogTerrainProvider` always returns `Cesium.HeightmapTerrainData`. An earlier experimental quantized-mesh encoding (regular-grid and adaptive-TIN builders, `terrainEncoding: 'quantized-mesh'`) was removed: generating conforming quantized meshes on the fly per tile in the browser proved impractical (greedy mesh simplification cost, fragile edge/occlusion invariants) while Cesium's heightmap path needs none of it — Cesium triangulates the regular grid itself in its own workers. The builders (`cog-quantized-terrain.ts`, `cog-tin-terrain.ts`) and the `terrainEncoding`/`quantizedToleranceMeters`/`quantizedMaxVertices` options are gone; pre-tiled quantized-mesh PMTiles terrain (Phase 1, `PMTilesTerrainProvider` + `decodeQuantizedMesh`) is unaffected. The worker-vs-direct heightmap comparison lives in `examples/step3-cog-worker-smoke.mjs`, and `npm run validate:browser` asserts heightmap terrain from Int16 and Float64 DEMs through a real worker.
+
+### 6.13 Reading “all TIFFs”: layouts, byte order, BigTIFF, image codecs
+
+A TIFF is not one format but a family of file *flavours* sharing the tag-directory idea. The decoder generalises along four independent axes (all recorded on `TiffMetadata`/`CogOverview`):
+
+1. **Byte order** — multi-byte numbers are stored either little-endian (`II`, Intel-style: least-significant byte first) or big-endian (`MM`, network-style). Every reader takes the header's endianness; samples are converted value-by-value.
+2. **Classic vs. BigTIFF** — classic TIFF (magic 42) uses 32-bit offsets/counts (files < 4 GiB); BigTIFF (magic 43) widens them to 64-bit and uses 20-byte IFD entries with an 8-byte inline slot. `parseTiffHeader` branches once, the rest of the parser is flavour-agnostic.
+3. **Block layout** — *tiled* files cut the image into rectangular blocks anywhere in the file; *stripped* files store horizontal bands (full width × `RowsPerStrip`) top-to-bottom. Both reduce to “a list of (offset, byteCount) blocks plus a block width/height” — stripped simply sets block width = image width.
+4. **Sample arrangement** — *chunky* interleaves channels per pixel (R G B R G B…); *planar-separate* stores one channel plane at a time (all R blocks, then all G, then all B — plane-major file order). Predictor strides and block indices differ accordingly; `cog-samples.ts` fetches per plane and de-interleaves to chunky.
+
+On top of that, **JPEG/WebP-compressed tiles are finished pictures, not byte streams**: they are handed to the browser's own image decoder (`createImageBitmap` on a `Blob`, in page or worker — see `cog-image-codecs.ts`). Two TIFF quirks matter: JPEG tiles may omit their quantization/Huffman tables and reference shared tables in tag 347 (the decoder splices them in: `FFD8 <tables> <tile> FFD9`), and a file whose photometric says “YCbCr” must **not** be colour-converted twice — the browser already returns RGB, so `decodeCogTile` treats image-codec output as RGB/gray. ZSTD goes through `DecompressionStream('zstd')` when the runtime offers it and otherwise fails with a precise message. CCITT fax and LZMA have no browser-native stream decoder; adding a dependency-free fax/LZMA decoder is future work, so today they fail explicitly with a GDAL re-encode recipe instead of returning garbage bytes.
+
+**Automated browser validation** (`examples/browser-validation.mjs`, `npm run validate:browser`): serves the built `dist/` plus fixtures from an ephemeral HTTP-206 server, launches headless Chromium, and drives it over the DevTools Protocol (CDP) WebSocket — no Puppeteer/Playwright dependency. The generated page imports the *built* library and real Cesium, then asserts core decode, a real worker (metadata + tiles), JPEG/WebP decoding, `CogImageryProvider.requestImage`, heightmap terrain (Int16 and Float64 DEMs) through workers, predictor-3 heights, and explicit ZSTD handling; the script exits non-zero on any failure. Set `CHROMIUM_PATH` to choose the binary.
