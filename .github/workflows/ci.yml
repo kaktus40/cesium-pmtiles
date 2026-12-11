@@ -60,6 +60,11 @@ jobs:
       - name: Build library
         run: npm run build
 
+      # Bundle-split gate (IMPROVEMENTS 1.3): no COG code in the
+      # PMTiles-only graph + per-entry size budgets in the script.
+      - name: Bundle-split gate
+        run: npm run test:bundle
+
       - name: Validate in headless browser
         run: npm run validate:browser
         env:

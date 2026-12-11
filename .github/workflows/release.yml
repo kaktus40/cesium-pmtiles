@@ -26,6 +26,10 @@ jobs:
       - run: npm test
       - run: npm run build
 
+      # Block publication on a bundle-split leak / size-budget breach.
+      - name: Bundle-split gate
+        run: npm run test:bundle
+
       - name: Publish to npm with Trusted Publishing (OIDC)
         run: npm publish --provenance --access public
 

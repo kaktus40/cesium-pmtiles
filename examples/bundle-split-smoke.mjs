@@ -3,10 +3,18 @@
  * Bundle-split smoke check (IMPROVEMENTS 1.3): verifies that the built
  * `dist/pmtiles.js` import graph contains NO COG decoder code (so
  * PMTiles-only consumers never ship it), while `dist/cog.js` does
- * contain the COG stack. Prints the byte size of each entry graph.
+ * contain the COG stack. Prints the byte size of each entry graph and
+ * enforces a per-entry size budget (measured baseline + ~10% headroom,
+ * rounded): a sudden graph growth — e.g. a barrel import dragging a
+ * new stack into an entry — fails here instead of shipping unnoticed.
+ * Budgets are ratchets: raise them only deliberately, with the growth
+ * explained in the commit message.
  *
- * Usage:  npm run build && node examples/bundle-split-smoke.mjs
- * Exit:   0 = split verified, 1 = leak or missing build artifacts.
+ * Usage:  npm run build && npm run test:bundle
+ * Exit:   0 = split verified and within budgets, 1 = leak, budget
+ *         exceeded, or missing build artifacts.
+ * Wired into CI (after the build step) and into the release workflow
+ * (before `npm publish`), so a leak blocks publication.
  */
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, normalize } from 'node:path';
@@ -65,11 +73,13 @@ function analyse(entry) {
 }
 
 function main() {
+  // Budgets = measured graph bytes at introduction (2026-12, v0.4.0:
+  // 91226 / 177280 / 242872 / 258406) + ~10% headroom, rounded up.
   const entries = [
-    { label: 'dist/pmtiles.js (PMTiles-only)', file: join(DIST, 'pmtiles.js') },
-    { label: 'dist/cog.js (COG-only)', file: join(DIST, 'cog.js') },
-    { label: 'dist/cesium/index.js (full Cesium)', file: join(DIST, 'cesium', 'index.js') },
-    { label: 'dist/index.js (root, full API)', file: join(DIST, 'index.js') },
+    { label: 'dist/pmtiles.js (PMTiles-only)', file: join(DIST, 'pmtiles.js'), budgetBytes: 100_000 },
+    { label: 'dist/cog.js (COG-only)', file: join(DIST, 'cog.js'), budgetBytes: 195_000 },
+    { label: 'dist/cesium/index.js (full Cesium)', file: join(DIST, 'cesium', 'index.js'), budgetBytes: 267_000 },
+    { label: 'dist/index.js (root, full API)', file: join(DIST, 'index.js'), budgetBytes: 284_000 },
   ];
   for (const { file } of entries) {
     if (!existsSync(file)) {
@@ -81,12 +91,17 @@ function main() {
   // Side-by-side comparison (AGENTS.md §5): bytes shipped per entry and
   // whether the COG decoder is part of the graph.
   const results = new Map();
+  let budgetFailed = false;
   console.log('Entry graph sizes (raw bytes, sum of entry + shared chunks):');
-  for (const { label, file } of entries) {
+  for (const { label, file, budgetBytes } of entries) {
     const r = analyse(file);
     results.set(file, r);
     const cog = r.markers.length > 0 ? 'includes COG decoder' : 'no COG code';
-    console.log(`  ${label.padEnd(38)} ${r.files} files, ${String(r.bytes).padStart(7)} bytes — ${cog}`);
+    console.log(`  ${label.padEnd(38)} ${r.files} files, ${String(r.bytes).padStart(7)} bytes (budget ${budgetBytes}) — ${cog}`);
+    if (r.bytes > budgetBytes) {
+      console.error(`FAIL: ${label} graph is ${r.bytes} bytes, over its ${budgetBytes}-byte budget.`);
+      budgetFailed = true;
+    }
   }
 
   const pmtiles = results.get(join(DIST, 'pmtiles.js'));
@@ -106,7 +121,7 @@ function main() {
   } else {
     console.log('OK: COG markers present in the cog graph.');
   }
-  process.exit(failed ? 1 : 0);
+  process.exit(failed || budgetFailed ? 1 : 0);
 }
 
 main();

@@ -66,6 +66,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:bundle": "node examples/bundle-split-smoke.mjs",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "validate:browser": "node examples/browser-validation.mjs",
