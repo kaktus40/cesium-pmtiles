@@ -12,7 +12,7 @@ import { Compression, TileType, zxyToTileId } from '../src/core';
 import { ShardedPMTilesSource } from '../src/core/sharded-source';
 import { PMTilesImageryProvider } from '../src/cesium/imagery-provider';
 import { PMTilesTerrainProvider } from '../src/cesium/terrain-provider';
-import { PMTilesSwRouter } from '../src/sw/pmtiles-sw';
+import { PMTilesSwRouter } from '../src/sw/pmtiles-sw-router';
 import { buildPMTilesBuffer } from './helpers/pmtiles-builder';
 
 /** Zig-zag encode a signed delta the way quantized-mesh vertices do. */

@@ -3,26 +3,32 @@
  *
  * Purpose:
  *   Vitest configuration, today holding only the coverage policy:
- *   `npm run test:coverage` reports v8 coverage for `src/core/**` and
- *   `src/cesium/**` and fails below the per-glob thresholds in
- *   `test.coverage`. Plain `npm test` is unaffected (coverage stays
- *   opt-in via the `--coverage` flag in the script).
+ *   `npm run test:coverage` reports v8 coverage for `src/core/**`,
+ *   `src/cesium/**` and `src/sw/pmtiles-sw-router.ts`, and fails
+ *   below the per-glob thresholds in `test.coverage`. Plain
+ *   `npm test` is unaffected (coverage stays opt-in via the
+ *   `--coverage` flag in the script).
  *
  * Key design decisions / invariants:
- *   - Two globs, two floors (IMPROVEMENTS 4.2 for core, follow-up
- *     item 5 for cesium): the DOM-free core and the Cesium providers
- *     are both exercised by the Node suite through fake-Cesium
- *     doubles, so both belong in the gate; the Service Worker entry
- *     (`src/sw/**`) still relies on `npm run validate:browser` plus
- *     its dedicated Node harness tests and stays out of the coverage
- *     glob. Each glob's thresholds are ratchets set slightly below
- *     its measured baseline at introduction (core ≈ 84 % lines;
- *     cesium ≈ 91 % lines after the building-style/offline-viewer/
- *     resource-hook tests of item 5), so the gate catches regressions
- *     without failing on incidental churn. Raise them as coverage
- *     improves; branches remain the loosest floor (browser-only codec
- *     paths in `cog-image-codecs.ts`, provider edge cases behind real
- *     Cesium objects).
+ *   - Three globs, three floors (IMPROVEMENTS 4.2 for core, follow-up
+ *     item 5 for cesium, prop. 6 for the SW router): the DOM-free core
+ *     and the Cesium providers are exercised by the Node suite through
+ *     fake-Cesium doubles, so both belong in the gate; the Service
+ *     Worker *router* (`src/sw/pmtiles-sw-router.ts`, extracted from
+ *     the SW entry so it carries no SW globals) is likewise driven
+ *     directly in Node (`PMTilesSwRouter` + fake `fetchImpl`) and
+ *     joins the gate, while the thin `ServiceWorkerGlobalScope`
+ *     bootstrap (`src/sw/pmtiles-sw.ts`: listeners + CacheStorage
+ *     config persistence) stays out of the glob and relies on
+ *     `npm run validate:browser` in real Chromium. Each glob's
+ *     thresholds are ratchets set slightly below its measured baseline
+ *     at introduction (core ≈ 84 % lines; cesium ≈ 91 % lines after
+ *     the building-style/offline-viewer/resource-hook tests of item 5;
+ *     sw-router ≈ 97 % lines at extraction), so the gate catches
+ *     regressions without failing on incidental churn. Raise them as
+ *     coverage improves; branches remain the loosest floor
+ *     (browser-only codec paths in `cog-image-codecs.ts`, provider
+ *     edge cases behind real Cesium objects).
  *   - `@vitest/coverage-v8` must match the vitest major (2.x here);
  *     a mismatched provider version fails to load at all.
  */
@@ -32,7 +38,7 @@ export default defineConfig({
   test: {
     coverage: {
       provider: 'v8',
-      include: ['src/core/**/*.ts', 'src/cesium/**/*.ts'],
+      include: ['src/core/**/*.ts', 'src/cesium/**/*.ts', 'src/sw/pmtiles-sw-router.ts'],
       reporter: ['text', 'html'],
       thresholds: {
         'src/core/**/*.ts': {
@@ -46,6 +52,12 @@ export default defineConfig({
           statements: 85,
           functions: 90,
           branches: 75,
+        },
+        'src/sw/pmtiles-sw-router.ts': {
+          lines: 94,
+          statements: 94,
+          functions: 95,
+          branches: 76,
         },
       },
     },
