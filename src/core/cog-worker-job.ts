@@ -30,6 +30,11 @@
  *     bitmap directly and still cache the bytes. Environments without
  *     that support (older engines, Node) ignore the hint and reply
  *     with bytes, exactly as before.
+ *   - Returned samples (item 3): an `rgba` job with `returnSamples`
+ *     attaches copies of the decoded internal tiles used by the
+ *     compose to the reply, so the main thread can persist them in
+ *     its sample/IndexedDB cache; the worker-side cache keeps the
+ *     originals (each copy is made before transfer).
  */
 
 import { decodeCogTileFloat32, decodeCogTileSamples, readCogMetadata } from './cog-decoder';
@@ -47,6 +52,7 @@ import {
 import {
   DecodedFloatTile,
   DecodedSamplesTile,
+  SampleFormat,
   TiffMetadata,
 } from './cog-types';
 import { toStandaloneArrayBuffer } from './array-buffer';
@@ -172,6 +178,28 @@ export async function runCogWorkerJob(
         outputHeight: request.outputHeight,
         uint16StretchMax: request.uint16StretchMax ?? 65535,
       });
+      // Item 3: optionally return copies of the decoded internal
+      // tiles so the main thread can persist them (IndexedDB sample
+      // cache). The worker-side cache keeps the originals, hence the
+      // copy: `toStandaloneArrayBuffer(...).slice(0)` always allocates
+      // a fresh buffer that the worker entry then transfers. Tile
+      // keys are `tx * 65536 + ty` (see `cog-rasterize.ts` tileKey).
+      const returnedSamples = request.returnSamples
+        ? prepared.flatMap((source, sourceIndex) =>
+            [...source.tiles.entries()].map(([key, tile]) => ({
+              sourceIndex,
+              tileX: Math.floor(key / 65536),
+              tileY: key % 65536,
+              level: source.overview?.level ?? 0,
+              width: tile.width,
+              height: tile.height,
+              samplesPerPixel: tile.samplesPerPixel,
+              bitsPerSample: tile.bitsPerSample,
+              sampleFormat: tile.sampleFormat ?? SampleFormat.Unsigned,
+              data: toStandaloneArrayBuffer(tile.data).slice(0) as ArrayBuffer,
+            })),
+          )
+        : undefined;
       // Bitmap fast-path (2.1): hand back a transferred ImageBitmap
       // alongside the bytes when requested and supported here. A canvas
       // with a 2d context cannot be transferred, hence
@@ -197,6 +225,7 @@ export async function runCogWorkerJob(
           height: request.outputHeight,
           data: toStandaloneArrayBuffer(rgba),
           bitmap: canvas.transferToImageBitmap(),
+          ...(returnedSamples ? { samples: returnedSamples } : {}),
         };
       }
       return {
@@ -206,6 +235,7 @@ export async function runCogWorkerJob(
         width: request.outputWidth,
         height: request.outputHeight,
         data: toStandaloneArrayBuffer(rgba),
+        ...(returnedSamples ? { samples: returnedSamples } : {}),
       };
     }
     const metadata = request.metadata ?? metadataCache.get(request.url);

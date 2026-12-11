@@ -253,9 +253,15 @@ export class CogTileSampleCache {
    * Coordinates are tile indices at the source's chosen resolution level.
    * Concurrent requests for the same tile coalesce onto one decode.
    */
+  /** Cache key of one internal tile of `source` (url + overview level + indices). */
+  private keyOf(source: PreparedRasterSource, tx: number, ty: number): string {
+    const level = source.overview?.level ?? 0;
+    return `${source.url}#${level}#${tx},${ty}`;
+  }
+
   get(source: PreparedRasterSource, tx: number, ty: number): Promise<DecodedSamplesTile> {
     const level = source.overview?.level ?? 0;
-    const key = `${source.url}#${level}#${tx},${ty}`;
+    const key = this.keyOf(source, tx, ty);
     return this.cache.getOrLoad(key, async () => {
       const persistent = this.persistentCache;
       if (persistent) {
@@ -284,6 +290,110 @@ export class CogTileSampleCache {
       return tile;
     });
   }
+
+  /**
+   * Look up one internal tile WITHOUT decoding: in-memory hit first,
+   * then the persistent cache (a hit also warms the in-memory cache).
+   * Returns `undefined` on any miss/failure — the caller decides how
+   * to load it (e.g. a worker `rgba` job). Used by the imagery
+   * provider's worker fast-path to serve tiles entirely from cache.
+   */
+  async peek(
+    source: PreparedRasterSource,
+    tx: number,
+    ty: number,
+  ): Promise<DecodedSamplesTile | undefined> {
+    const key = this.keyOf(source, tx, ty);
+    const memory = this.cache.get(key);
+    if (memory) {
+      try {
+        return await memory;
+      } catch {
+        return undefined; // rejected entries self-evict; treat as a miss
+      }
+    }
+    const persistent = this.persistentCache;
+    if (!persistent) return undefined;
+    const level = source.overview?.level ?? 0;
+    const hit = await persistent.getSamples(source.url, level, tx, ty, source.metadata.etag);
+    if (hit) this.cache.set(key, hit);
+    return hit;
+  }
+
+  /**
+   * Store an externally decoded tile (e.g. one returned by a worker
+   * `rgba` job) in the in-memory cache and, when configured, the
+   * persistent cache under the source metadata's ETag. Persistent
+   * failures are swallowed (best-effort, like every cache write here).
+   */
+  async put(
+    source: PreparedRasterSource,
+    tx: number,
+    ty: number,
+    tile: DecodedSamplesTile,
+  ): Promise<void> {
+    this.cache.set(this.keyOf(source, tx, ty), tile);
+    const persistent = this.persistentCache;
+    if (!persistent) return;
+    const level = source.overview?.level ?? 0;
+    try {
+      await persistent.putSamples(source.url, level, tx, ty, tile, source.metadata.etag);
+    } catch {
+      // Persistence is best-effort: the memory cache above already
+      // holds the tile, and `CogIdbCache` reports via its `onError`.
+    }
+  }
+
+  /**
+   * Populate `source.tiles` from the caches alone (no decoding) for
+   * every internal tile overlapping `bbox`.
+   *
+   * @returns `true` when every needed tile was found (the source is
+   *          then ready for `composeRasterTile`); `false` on the
+   *          first miss — any tiles already placed stay harmless
+   *          because the prepared source is per-request.
+   */
+  async tryLoadSourceTiles(
+    source: PreparedRasterSource,
+    bbox: { minX: number; minY: number; maxX: number; maxY: number },
+  ): Promise<boolean> {
+    for (const { tx, ty } of overlappingTileCoords(source, bbox)) {
+      const tile = await this.peek(source, tx, ty);
+      if (!tile) return false;
+      source.tiles.set(tileKey(tx, ty), tile);
+    }
+    return true;
+  }
+}
+
+/**
+ * Internal tile indices of `source` overlapping the native-coordinate
+ * bounding box `bbox`, plus the 1-pixel margin bilinear sampling
+ * needs (the same selection {@link loadSourceTiles} fetches).
+ *
+ * @param bbox — native CRS bounds [minX, minY, maxX, maxY] to cover.
+ * @returns tile indices in row-major order (empty when disjoint).
+ */
+export function overlappingTileCoords(
+  source: PreparedRasterSource,
+  bbox: { minX: number; minY: number; maxX: number; maxY: number },
+): Array<{ tx: number; ty: number }> {
+  const gx0 = (bbox.minX - source.originX) / source.pixelSizeX;
+  const gx1 = (bbox.maxX - source.originX) / source.pixelSizeX;
+  const gy0 = (source.originY - bbox.maxY) / source.pixelSizeY;
+  const gy1 = (source.originY - bbox.minY) / source.pixelSizeY;
+  const pxMin = Math.max(0, Math.floor(Math.min(gx0, gx1)) - 1);
+  const pxMax = Math.min(source.effWidth - 1, Math.ceil(Math.max(gx0, gx1)) + 1);
+  const pyMin = Math.max(0, Math.floor(Math.min(gy0, gy1)) - 1);
+  const pyMax = Math.min(source.effHeight - 1, Math.ceil(Math.max(gy0, gy1)) + 1);
+  const coords: Array<{ tx: number; ty: number }> = [];
+  if (pxMax < pxMin || pyMax < pyMin) return coords;
+  for (let ty = Math.floor(pyMin / source.effTileL); ty <= Math.floor(pyMax / source.effTileL); ty++) {
+    for (let tx = Math.floor(pxMin / source.effTileW); tx <= Math.floor(pxMax / source.effTileW); tx++) {
+      coords.push({ tx, ty });
+    }
+  }
+  return coords;
 }
 
 /**
@@ -298,31 +408,11 @@ export async function loadSourceTiles(
   source: PreparedRasterSource,
   bbox: { minX: number; minY: number; maxX: number; maxY: number },
 ): Promise<void> {
-  // Corner-space pixel coordinates (pixel (0,0) spans [0,1) x [0,1)).
-  const gx0 = (bbox.minX - source.originX) / source.pixelSizeX;
-  const gx1 = (bbox.maxX - source.originX) / source.pixelSizeX;
-  const gy0 = (source.originY - bbox.maxY) / source.pixelSizeY;
-  const gy1 = (source.originY - bbox.minY) / source.pixelSizeY;
-  const pxMin = Math.max(0, Math.floor(Math.min(gx0, gx1)) - 1);
-  const pxMax = Math.min(source.effWidth - 1, Math.ceil(Math.max(gx0, gx1)) + 1);
-  const pyMin = Math.max(0, Math.floor(Math.min(gy0, gy1)) - 1);
-  const pyMax = Math.min(source.effHeight - 1, Math.ceil(Math.max(gy0, gy1)) + 1);
-  if (pxMax < pxMin || pyMax < pyMin) return;
-
-  const firstTx = Math.floor(pxMin / source.effTileW);
-  const lastTx = Math.floor(pxMax / source.effTileW);
-  const firstTy = Math.floor(pyMin / source.effTileL);
-  const lastTy = Math.floor(pyMax / source.effTileL);
-  const jobs: Promise<void>[] = [];
-  for (let ty = firstTy; ty <= lastTy; ty++) {
-    for (let tx = firstTx; tx <= lastTx; tx++) {
-      jobs.push(
-        cache.get(source, tx, ty).then((tile) => {
-          source.tiles.set(tileKey(tx, ty), tile);
-        }),
-      );
-    }
-  }
+  const jobs = overlappingTileCoords(source, bbox).map(({ tx, ty }) =>
+    cache.get(source, tx, ty).then((tile) => {
+      source.tiles.set(tileKey(tx, ty), tile);
+    }),
+  );
   await Promise.all(jobs);
 }
 

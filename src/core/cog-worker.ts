@@ -65,6 +65,16 @@
  *     reply with bytes as before, and the client's `composeBitmap`
  *     wraps those locally — so old worker scripts and new clients
  *     (and vice versa) still interoperate.
+ *   - `returnSamples` replies (item 3): an `rgba` request may also ask
+ *     for *copies* of the decoded internal sample tiles used by the
+ *     compose to ride back alongside the result, so the main thread
+ *     can store them in its sample cache / persistent IndexedDB cache
+ *     (closing the 2.2 gap where worker-composed tiles bypassed
+ *     persistence). The worker copies each tile's buffer before
+ *     transfer — its own cache keeps the originals — and the entry
+ *     transfers every copy. Opt-in per job (`CogWorkerComposeParams.
+ *     returnSamples`); older workers ignore the flag and simply reply
+ *     without samples.
  *   - Concurrency across workers is the pool's job (`cog-worker-pool.ts`):
  *     a single worker still serialises CPU-bound decode+compose, so
  *     providers can be given a {@link CogWorkerPool} that spreads jobs
@@ -123,6 +133,62 @@ export interface CogWorkerComposeParams {
   outputHeight: number;
   /** Stretch ceiling for >8-bit samples (see `sampleToByte`). */
   uint16StretchMax: number;
+  /**
+   * Also return copies of the decoded internal sample tiles used by
+   * the compose (item 3), so the caller can persist them via its
+   * sample/IndexedDB cache. Costs one copy+transfer per tile; only
+   * set when persistence is enabled. Older workers ignore it.
+   */
+  returnSamples?: boolean;
+}
+
+/**
+ * One decoded internal sample tile on the wire (`rgba` replies with
+ * `returnSamples`, item 3). `data` is a standalone copy transferred
+ * zero-copy by the worker entry — the worker-side cache keeps its
+ * original, so a copy is made before transfer. `sourceIndex` indexes
+ * `CogWorkerComposeParams.sources`; `(tileX, tileY)` are tile indices
+ * at overview `level` (same keying as `CogTileSampleCache`).
+ */
+export interface CogWorkerRgbaSampleWire {
+  /** Index into the job's `sources` array. */
+  sourceIndex: number;
+  /** Internal tile column index at `level`. */
+  tileX: number;
+  /** Internal tile row index at `level`. */
+  tileY: number;
+  /** Overview level of the source resolution sampled (0 = full). */
+  level: number;
+  /** Tile width in pixels. */
+  width: number;
+  /** Tile height in pixels. */
+  height: number;
+  /** Samples per pixel. */
+  samplesPerPixel: number;
+  /** Effective bits per sample: 1/2/4, 8, 16, 32 or 64. */
+  bitsPerSample: number;
+  /** Effective sample format: 1 unsigned, 2 signed, 3 float. */
+  sampleFormat: SampleFormat;
+  /** Copied sample bytes, transferred zero-copy. */
+  data: ArrayBuffer;
+}
+
+/**
+ * One returned sample tile, decoded back to a
+ * {@link DecodedSamplesTile} by the client (item 3), with the routing
+ * information needed to store it in a sample cache by source index.
+ */
+export interface CogWorkerReturnedSample {
+  /** Index into the compose params' `sources` array. */
+  sourceIndex: number;
+  /** Internal tile column index at `level`. */
+  tileX: number;
+  /** Internal tile row index at `level`. */
+  tileY: number;
+  /** Overview level of the source resolution sampled (0 = full). */
+  level: number;
+  /** Decoded tile, same shape as `decodeCogTileSamples` results. */
+  tile: DecodedSamplesTile;
 }
 
 /**
@@ -142,6 +208,24 @@ export interface CogComposedTileBitmap {
    * worker/decoder replied with a bitmap and no bytes.
    */
   rgba?: Uint8ClampedArray<ArrayBuffer>;
+  /**
+   * Decoded internal sample tiles used by the compose, when the job
+   * set `returnSamples` (item 3) — for the caller's sample/persistent
+   * cache. Absent for older workers and when not requested.
+   */
+  samples?: CogWorkerReturnedSample[];
+}
+
+/**
+ * Result of {@link CogWorkerDecoderLike.composeRgbaWithSamples}:
+ * composed RGBA bytes plus, when requested and supported, the decoded
+ * internal sample tiles used by the compose (item 3).
+ */
+export interface CogComposedTileRgba {
+  /** Composed RGBA bytes (`outputWidth * outputHeight * 4`). */
+  rgba: Uint8ClampedArray<ArrayBuffer>;
+  /** Decoded internal tiles used by the compose, when available. */
+  samples?: CogWorkerReturnedSample[];
 }
 
 /**
@@ -193,6 +277,12 @@ export interface CogWorkerDecodeRequest {
    * always requests bytes.
    */
   preferBitmap?: boolean;
+  /**
+   * Return copies of the decoded internal sample tiles used by the
+   * compose (`rgba` jobs only, item 3). Set via
+   * `CogWorkerComposeParams.returnSamples`; ignored by older workers.
+   */
+  returnSamples?: boolean;
 }
 
 /**
@@ -232,6 +322,12 @@ export interface CogWorkerDecodeResponse {
    * `data` is absent only for custom workers replying bitmap-only.
    */
   bitmap?: ImageBitmap;
+  /**
+   * Copied decoded internal sample tiles (`rgba` jobs with
+   * `returnSamples` only, success only, item 3). Each `data` buffer
+   * is transferred by the worker entry alongside `data`/`bitmap`.
+   */
+  samples?: CogWorkerRgbaSampleWire[];
   /** Decoder error message (failure only). */
   error?: string;
 }
@@ -261,6 +357,40 @@ export interface CogWorkerLike {
 
 export { runCogWorkerJob } from './cog-worker-job';
 
+
+/**
+ * Rebuild a typed sample array over a transferred buffer from its
+ * wire `bitsPerSample`/`sampleFormat` (shared by `samples` replies
+ * and returned-sample tiles). Sub-byte depths arrive unpacked to
+ * bytes by the decoder, hence the `<= 8` branch.
+ *
+ * @throws on unsupported bit depths (corrupt/foreign worker reply).
+ */
+function sampleTypedArray(
+  buffer: ArrayBuffer,
+  bits: number,
+  format: SampleFormat,
+): DecodedSamplesTile['data'] {
+  if (bits <= 8) {
+    return format === SampleFormat.Signed && bits === 8
+      ? new Int8Array(buffer)
+      : new Uint8Array(buffer);
+  }
+  if (bits === 16) {
+    return format === SampleFormat.Signed ? new Int16Array(buffer) : new Uint16Array(buffer);
+  }
+  if (bits === 32) {
+    return format === SampleFormat.Float
+      ? new Float32Array(buffer)
+      : format === SampleFormat.Signed
+        ? new Int32Array(buffer)
+        : new Uint32Array(buffer);
+  }
+  if (bits === 64) {
+    return new Float64Array(buffer);
+  }
+  throw new Error(`COG worker returned samples with unsupported bitsPerSample ${bits}.`);
+}
 
 /** Pending job callbacks, keyed by correlation id. */
 interface PendingJob {
@@ -312,6 +442,16 @@ export interface CogWorkerDecoderLike {
    * {@link composeRgba}.
    */
   composeBitmap?(params: CogWorkerComposeParams): Promise<CogComposedTileBitmap>;
+  /**
+   * Full RGBA compose like {@link composeRgba}, additionally returning
+   * the decoded internal sample tiles used by the compose when
+   * `params.returnSamples` is set (item 3), so the caller can persist
+   * them in its sample/IndexedDB cache. Optional on this interface
+   * (custom doubles may lack it); built-in clients implement it.
+   */
+  composeRgbaWithSamples?(
+    params: CogWorkerComposeParams,
+  ): Promise<CogComposedTileRgba>;
   /** Release the underlying worker(s); the client must not be used afterwards. */
   dispose(): void;
 }
@@ -414,25 +554,7 @@ export class CogWorkerDecoder implements CogWorkerDecoderLike {
     const buffer = response.data as ArrayBuffer;
     const bits = response.bitsPerSample ?? 8;
     const format = response.sampleFormat ?? SampleFormat.Unsigned;
-    let data: DecodedSamplesTile['data'];
-    if (bits <= 8) {
-      data = format === SampleFormat.Signed && bits === 8 ? new Int8Array(buffer) : new Uint8Array(buffer);
-    } else if (bits === 16) {
-      data = format === SampleFormat.Signed ? new Int16Array(buffer) : new Uint16Array(buffer);
-    } else if (bits === 32) {
-      data =
-        format === SampleFormat.Float
-          ? new Float32Array(buffer)
-          : format === SampleFormat.Signed
-            ? new Int32Array(buffer)
-            : new Uint32Array(buffer);
-    } else if (bits === 64) {
-      data = new Float64Array(buffer);
-    } else {
-      throw new Error(
-        `COG worker returned samples with unsupported bitsPerSample ${response.bitsPerSample}.`,
-      );
-    }
+    const data = sampleTypedArray(buffer, bits, format);
     return {
       width: response.width ?? 0,
       height: response.height ?? 0,
@@ -494,6 +616,57 @@ export class CogWorkerDecoder implements CogWorkerDecoderLike {
 
   /**
    * Full RGBA compose like {@link composeRgba}, additionally returning
+   * the decoded internal sample tiles when `params.returnSamples` is
+   * set (item 3): each returned tile is rebuilt over its transferred
+   * buffer (with the source metadata's `extraSamples` attached, like
+   * {@link decodeSamples}) and routed by `sourceIndex`/`tileX`/`tileY`.
+   * Older workers that ignore the flag yield `samples: undefined`.
+   *
+   * @param params — compose inputs (see {@link CogWorkerComposeParams}).
+   * @returns the composed bytes and any returned sample tiles.
+   */
+  async composeRgbaWithSamples(
+    params: CogWorkerComposeParams,
+  ): Promise<CogComposedTileRgba> {
+    const response = await this.sendCompose(params, false);
+    return {
+      rgba: new Uint8ClampedArray(response.data as ArrayBuffer),
+      samples: this.decodeReturnedSamples(response, params),
+    };
+  }
+
+  /**
+   * Rebuild returned sample tiles (`rgba` replies, item 3) into
+   * {@link DecodedSamplesTile}s routed by source index.
+   *
+   * @returns the tiles, or `undefined` when the reply carried none.
+   */
+  private decodeReturnedSamples(
+    response: CogWorkerDecodeResponse,
+    params: CogWorkerComposeParams,
+  ): CogWorkerReturnedSample[] | undefined {
+    if (!response.samples || response.samples.length === 0) return undefined;
+    return response.samples.map((wire) => ({
+      sourceIndex: wire.sourceIndex,
+      tileX: wire.tileX,
+      tileY: wire.tileY,
+      level: wire.level,
+      tile: {
+        width: wire.width,
+        height: wire.height,
+        samplesPerPixel: wire.samplesPerPixel,
+        bitsPerSample: wire.bitsPerSample,
+        data: sampleTypedArray(wire.data, wire.bitsPerSample, wire.sampleFormat),
+        sampleFormat: wire.sampleFormat,
+        ...(params.sources[wire.sourceIndex]?.metadata.extraSamples
+          ? { extraSamples: params.sources[wire.sourceIndex]!.metadata.extraSamples }
+          : {}),
+      },
+    }));
+  }
+
+  /**
+   * Full RGBA compose like {@link composeRgba}, additionally returning
    * an `ImageBitmap` (IMPROVEMENTS 2.1): the worker draws the composed
    * pixels into an `OffscreenCanvas`, converts it with
    * `transferToImageBitmap()`, and transfers the bitmap — so the main
@@ -514,11 +687,13 @@ export class CogWorkerDecoder implements CogWorkerDecoderLike {
   async composeBitmap(params: CogWorkerComposeParams): Promise<CogComposedTileBitmap> {
     const response = await this.sendCompose(params, true);
     if (response.bitmap) {
+      const samples = this.decodeReturnedSamples(response, params);
       return {
         bitmap: response.bitmap,
         ...(response.data
           ? { rgba: new Uint8ClampedArray(response.data as ArrayBuffer) }
           : {}),
+        ...(samples ? { samples } : {}),
       };
     }
     // Older/unsupported worker replied with bytes: wrap them locally.
@@ -531,7 +706,8 @@ export class CogWorkerDecoder implements CogWorkerDecoderLike {
     const bitmap = await createImageBitmap(
       new ImageData(rgba.slice(), params.outputWidth, params.outputHeight),
     );
-    return { bitmap, rgba };
+    const samples = this.decodeReturnedSamples(response, params);
+    return { bitmap, rgba, ...(samples ? { samples } : {}) };
   }
 
   /**
@@ -568,6 +744,7 @@ export class CogWorkerDecoder implements CogWorkerDecoderLike {
         outputHeight: params.outputHeight,
         uint16StretchMax: params.uint16StretchMax,
         ...(preferBitmap ? { preferBitmap: true } : {}),
+        ...(params.returnSamples ? { returnSamples: true } : {}),
       },
       [coordsBuffer],
     );

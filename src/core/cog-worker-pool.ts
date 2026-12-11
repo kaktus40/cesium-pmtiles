@@ -43,6 +43,7 @@ import {
 } from './cog-types';
 import {
   CogComposedTileBitmap,
+  CogComposedTileRgba,
   CogWorkerComposeParams,
   CogWorkerDecoder,
   CogWorkerDecoderLike,
@@ -156,6 +157,42 @@ export class CogWorkerPool implements CogWorkerDecoderLike {
       return await (child.composeBitmap as NonNullable<CogWorkerDecoderLike['composeBitmap']>)(
         params,
       );
+    } finally {
+      this.inflight[best] = Math.max(0, (this.inflight[best] ?? 0) - 1);
+    }
+  }
+
+  /**
+   * Compose one RGBA tile returning the decoded internal tiles too
+   * (item 3), on the least-busy child that supports
+   * `composeRgbaWithSamples`. Built-in children always do.
+   *
+   * @throws when no child supports it (callers fall back to
+   *         {@link composeRgba}).
+   */
+  async composeRgbaWithSamples(
+    params: CogWorkerComposeParams,
+  ): Promise<CogComposedTileRgba> {
+    if (this.disposed) {
+      throw new Error('CogWorkerPool has been disposed.');
+    }
+    let best = -1;
+    for (let i = 0; i < this.decoders.length; i++) {
+      const child = this.decoders[i] as CogWorkerDecoderLike;
+      if (typeof child.composeRgbaWithSamples !== 'function') continue;
+      if (best === -1 || (this.inflight[i] ?? 0) < (this.inflight[best] ?? 0)) best = i;
+    }
+    if (best === -1) {
+      throw new Error(
+        'CogWorkerPool.composeRgbaWithSamples: no child worker supports returning samples; use composeRgba.',
+      );
+    }
+    this.inflight[best] = (this.inflight[best] ?? 0) + 1;
+    try {
+      const child = this.decoders[best] as CogWorkerDecoderLike;
+      return await (child.composeRgbaWithSamples as NonNullable<
+        CogWorkerDecoderLike['composeRgbaWithSamples']
+      >)(params);
     } finally {
       this.inflight[best] = Math.max(0, (this.inflight[best] ?? 0) - 1);
     }

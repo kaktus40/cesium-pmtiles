@@ -48,6 +48,10 @@ scope.onmessage = (event: { data: unknown }): void => {
       const transfer: Transferable[] = [];
       if (response.data) transfer.push(response.data);
       if (response.bitmap) transfer.push(response.bitmap);
+      // Item 3: returned sample-tile copies ride along zero-copy.
+      if (response.samples) {
+        for (const sample of response.samples) transfer.push(sample.data);
+      }
       scope.postMessage(response, transfer);
     })
     .catch((err: unknown) => {

@@ -61,7 +61,11 @@ import {
 import { TiffMetadata } from '../core/cog-types';
 import { NativeCoordsCache } from '../core/native-coords-cache';
 import { PromiseLruCache } from '../core/promise-lru-cache';
-import { CogComposedTileBitmap, CogWorkerDecoderLike } from '../core/cog-worker';
+import {
+  CogComposedTileBitmap,
+  CogWorkerDecoderLike,
+  CogWorkerReturnedSample,
+} from '../core/cog-worker';
 import { createCogWorkerDecoderForUrl } from '../core/cog-worker-pool';
 import { RangeFetcher } from '../core/range-fetcher';
 import {
@@ -157,9 +161,11 @@ export interface CogImageryProviderOptions {
    * already-seen COGs/tiles. `true` uses the default database;
    * an options object or a {@link CogIdbCache} instance customises it.
    * Default: off. Falls back silently to in-memory-only when IndexedDB
-   * is unavailable. Note: worker `rgba` compose jobs run inside the
-   * worker and bypass this cache (metadata still benefits); disable
-   * `composeInWorker` to persist decoded tiles on that path too.
+   * is unavailable. Worker `rgba` compose jobs participate too
+   * (item 3): when this cache is enabled the provider asks the worker
+   * to also return copies of the internal tiles it decoded, stores
+   * them here (and in memory), and — on later tiles fully covered by
+   * the cache — composes locally without any worker job or network.
    */
   idbCache?: boolean | CogIdbCache | CogIdbCacheOptions;
   /**
@@ -647,6 +653,79 @@ export class CogImageryProvider {
     }
   }
 
+  /**
+   * Compose a tile purely from the sample caches (memory + persistent
+   * IndexedDB, item 3) — no decoding, no worker job, no network.
+   *
+   * @returns composed RGBA bytes when every overlapping internal tile
+   *          of every source was cached, else `undefined` (caller takes
+   *          the normal worker/local path). Always `undefined` when no
+   *          persistent cache is configured, so the worker fast-path
+   *          stays the default without `idbCache`.
+   */
+  private async tryComposeFromCache(
+    specs: RasterSourceSpec[],
+    nativeCoords: Float32Array,
+    outputWidth: number,
+    outputHeight: number,
+    bbox: { minX: number; minY: number; maxX: number; maxY: number },
+  ): Promise<Uint8ClampedArray<ArrayBuffer> | undefined> {
+    if (!this.idbCache) return undefined;
+    try {
+      const prepared = specs.map((s) => prepareRasterSource(s));
+      const hits = await Promise.all(
+        prepared.map((s) => this._tileCache.tryLoadSourceTiles(s, bbox)),
+      );
+      if (!hits.every(Boolean)) return undefined;
+      return composeRasterTile({
+        sources: prepared,
+        mode: this.mode,
+        nativeCoords,
+        outputWidth,
+        outputHeight,
+        uint16StretchMax: this.uint16StretchMax,
+      });
+    } catch {
+      return undefined; // any cache/prepare failure: normal path decides
+    }
+  }
+
+  /**
+   * Store internal tiles returned by a worker `rgba` job (item 3) in
+   * the sample cache (memory + persistent IndexedDB under each
+   * source's ETag), closing the 2.2 gap where worker-composed tiles
+   * bypassed persistence. Best-effort: failures never fail the tile
+   * that was already composed successfully in the worker.
+   *
+   * @param specs — compose source specs, indexed by `sourceIndex`.
+   * @param samples — returned tiles (absent for older workers).
+   */
+  private async storeReturnedSamples(
+    specs: RasterSourceSpec[],
+    samples?: CogWorkerReturnedSample[],
+  ): Promise<void> {
+    if (!samples || samples.length === 0) return;
+    try {
+      await Promise.all(
+        samples.map(async (sample) => {
+          const spec = specs[sample.sourceIndex];
+          if (!spec) return;
+          await this._tileCache.put(
+            prepareRasterSource(spec),
+            sample.tileX,
+            sample.tileY,
+            sample.tile,
+          );
+        }),
+      );
+    } catch (err) {
+      console.warn(
+        'CogImageryProvider: storing worker-returned sample tiles failed (continuing without persistence):',
+        err,
+      );
+    }
+  }
+
   private async loadRgbaTileNow(
     x: number,
     y: number,
@@ -656,11 +735,33 @@ export class CogImageryProvider {
       this.prepareCompose(x, y, level);
     const { minX, minY, maxX, maxY } = bbox;
 
+    // Item 3: fully cache-covered tile (persistent sample cache) —
+    // compose locally with zero worker jobs and zero network. This is
+    // what makes a reload with `idbCache` warm: every internal tile
+    // is already in IndexedDB.
+    const fromCache = await this.tryComposeFromCache(specs, nativeCoords, tw, th, bbox);
+    if (fromCache) return fromCache;
+
     // Phase 3 fast path: worker decodes + resamples, returns final
     // RGBA. Any failure (stale worker script, decode error) falls back
     // to the local path below for this tile only.
     if (this.workerDecoder && this._composeInWorker) {
       try {
+        // With a persistent cache, also collect the decoded internal
+        // tiles (item 3) so later tiles/reloads can reuse them.
+        if (this.idbCache && typeof this.workerDecoder.composeRgbaWithSamples === 'function') {
+          const { rgba, samples } = await this.workerDecoder.composeRgbaWithSamples({
+            sources: specs,
+            mode: this.mode,
+            nativeCoords,
+            outputWidth: tw,
+            outputHeight: th,
+            uint16StretchMax: this.uint16StretchMax,
+            returnSamples: true,
+          });
+          await this.storeReturnedSamples(specs, samples);
+          return rgba;
+        }
         return await this.workerDecoder.composeRgba({
           sources: specs,
           mode: this.mode,
@@ -827,27 +928,54 @@ export class CogImageryProvider {
     if (decoder && this._composeInWorker && typeof decoder.composeBitmap === 'function') {
       const key = `${level}/${x}/${y}`;
       let pending = this._pendingBitmapComposes.get(key);
-      const shared = pending !== undefined;
+      let shared = pending !== undefined;
       if (!pending) {
-        const { specs, nativeCoords, outputWidth, outputHeight } = this.prepareCompose(
+        const { specs, nativeCoords, outputWidth, outputHeight, bbox } = this.prepareCompose(
           x,
           y,
           level,
         );
-        const compose = (): Promise<CogComposedTileBitmap> =>
+        // Item 3: fully cache-covered cold tile — compose locally
+        // from the persistent sample cache instead of a worker job.
+        const fromCache = await this.tryComposeFromCache(
+          specs,
+          nativeCoords,
+          outputWidth,
+          outputHeight,
+          bbox,
+        );
+        if (fromCache) {
+          this.scheduleNeighborPrefetch(x, y, level);
+          return this.rgbaToBitmap(fromCache);
+        }
+        const compose = async (): Promise<CogComposedTileBitmap> => {
           // Existence checked by the `typeof` guard on this branch.
-          decoder.composeBitmap!({
+          const result = await decoder.composeBitmap!({
             sources: specs,
             mode: this.mode,
             nativeCoords,
             outputWidth,
             outputHeight,
             uint16StretchMax: this.uint16StretchMax,
+            // Item 3: collect decoded internal tiles for persistence.
+            ...(this.idbCache ? { returnSamples: true } : {}),
           });
-        // Only the creator's compose is timed (sharers await the same
-        // job; timing them too would over-count one slow load).
-        pending = this.adaptiveQuality ? this.adaptiveQuality.measure(compose) : compose();
-        this._pendingBitmapComposes.set(key, pending);
+          await this.storeReturnedSamples(specs, result.samples);
+          return result;
+        };
+        // The cache peek above awaited, so a concurrent caller may
+        // have become the creator meanwhile: share its job instead of
+        // starting a duplicate compose.
+        const raced = this._pendingBitmapComposes.get(key);
+        if (raced) {
+          pending = raced;
+          shared = true;
+        } else {
+          // Only the creator's compose is timed (sharers await the same
+          // job; timing them too would over-count one slow load).
+          pending = this.adaptiveQuality ? this.adaptiveQuality.measure(compose) : compose();
+          this._pendingBitmapComposes.set(key, pending);
+        }
       }
       try {
         const { bitmap, rgba } = await pending;
