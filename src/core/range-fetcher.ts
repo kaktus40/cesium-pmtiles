@@ -272,7 +272,7 @@ export class RangeFetcher {
     let i = 0;
     while (i < batch.entries.length) {
       const group: PendingRange[] = [batch.entries[i]!];
-      let groupStart = batch.entries[i]!.start;
+      const groupStart = batch.entries[i]!.start;
       let groupEnd = batch.entries[i]!.end;
       i++;
 
