@@ -32,7 +32,7 @@ jobs:
 
       - name: Assemble GitHub Pages site
         run: |
-          mkdir -p _site/dist _site/data _site/cesium _site/cog
+          mkdir -p _site/dist _site/data _site/cesium _site/cog _site/paris-cog
           cp examples/cesium-demo/index.html _site/index.html
           cp examples/cesium-demo/viewer.html _site/viewer.html
           cp examples/cesium-demo/paris.html _site/paris.html
@@ -45,20 +45,23 @@ jobs:
           #   - unit-test-only fixtures (64x64 ramps, predictor/LZW/FP
           #     variants, palette and s2-shaped fixtures): repo/local only;
           #   - oversized local-only rasters in examples/COG/ (ESA
-          #     WorldCover ~102 MB, Copernicus DEM ~41 MB; gitignored);
-          #   - examples/paris-cog/ (two ~48 MB real-data COGs): GitHub
-          #     repository only, where the 100 MB per-file limit applies
-          #     but the Pages size budget does not.
+          #     WorldCover ~102 MB, Copernicus DEM ~41 MB; gitignored).
           # Real public COGs (Sentinel-2) are streamed remotely by the demo,
           # never bundled. NOTE: examples/pmtiles_demo/ (~726 MB) IS copied
-          # below because the Phase 1 page cannot run without it; it fits
-          # the 1 GiB Pages budget together with the Cesium assets.
+          # below because the Phase 1 page cannot run without it, and the
+          # two real-data Paris COGs (~91 MB total, examples/paris-cog/) are
+          # copied too — together with the Cesium assets and fixtures the
+          # full site is ~840 MB, still under the 1 GiB Pages budget, and
+          # every published file stays under GitHub's 100 MB per-file limit.
           cp examples/COG/test_imagery.cog.tif _site/cog/
           cp examples/COG/test_terrain.cog.tif _site/cog/
           cp examples/COG/test_terrain_int16_demo.cog.tif _site/cog/
           cp examples/COG/test_terrain_float64_demo.cog.tif _site/cog/
           cp examples/COG/test_jpeg.tif _site/cog/
           cp examples/COG/test_webp.tif _site/cog/
+          cp examples/paris-cog/index.html _site/paris-cog/
+          cp examples/paris-cog/paris-ortho-2021.cog.tif _site/paris-cog/
+          cp examples/paris-cog/paris-dem.cog.tif _site/paris-cog/
           cp dist/pmtiles-sw.js _site/pmtiles-sw.js
           cp -r dist/* _site/dist/
           cp -r examples/pmtiles_demo/* _site/data/
@@ -68,7 +71,7 @@ jobs:
           cp -r node_modules/cesium/Build/Cesium/Workers _site/cesium/Workers
           cp -r node_modules/cesium/Build/Cesium/ThirdParty _site/cesium/ThirdParty
           cp -r node_modules/cesium/Build/Cesium/Assets _site/cesium/Assets
-          du -sh _site _site/cesium _site/data
+          du -sh _site _site/cesium _site/data _site/paris-cog
 
       - uses: actions/upload-pages-artifact@v3
         with:

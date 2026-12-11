@@ -85,6 +85,7 @@
     <a href="#phase2">Phase 2 · COG streaming</a>
     <a href="#phase3">Phase 3 · Web Worker</a>
     <a href="#playground">Playground · any COG URL</a>
+    <a href="#paris-cog">Paris COG · real IGN data</a>
     <a href="#viewer">Viewer (advanced)</a>
   </nav>
   <h1>cesium-pmtiles demos</h1>
@@ -157,6 +158,20 @@
       <div class="open">Open the playground →</div>
       <div class="url">/playground.html</div>
     </a>
+    <a class="card" id="paris-cog" href="paris-cog/">
+      <span class="badge phase2">REAL DATA</span>
+      <h2>Paris COG — real IGN orthophoto + DEM</h2>
+      <p>
+        The same city as Phase 1, but as two real production-derived COGs
+        (<code>examples/paris-cog/</code>, ~48 MB each): the IGN BD ORTHO 2021
+        orthophoto draped on the IGN RGE ALTI DEM, streamed directly by HTTP
+        Range — no tileserver, no conversion at view time. A standalone
+        full-page example (not an embedded phase tab), with a Web Worker
+        toggle; also deployed on GitHub Pages under <code>/paris-cog/</code>.
+      </p>
+      <div class="open">Open the Paris COG example →</div>
+      <div class="url">/paris-cog/</div>
+    </a>
     <a class="card advanced" id="viewer" href="viewer.html">
       <span class="badge advanced">ADVANCED</span>
       <h2>Cesium viewer (shared by all phases)</h2>
@@ -179,7 +194,8 @@
     Every dataset in this demo works on plain static hosting (GitHub Pages):
     the browser fetches everything directly — Sentinel-2 from its
     CORS-enabled bucket, the synthetic fixtures from <code>/cog/</code> on
-    this origin, and the Phase 1 PMTiles archives from <code>/data/</code>.
+    this origin, the Phase 1 PMTiles archives from <code>/data/</code>, and the
+    real-data Paris COGs from <code>/paris-cog/</code>.
     There is deliberately no proxy anywhere; remote COGs hosted on
     CORS-less buckets (e.g. the public Copernicus/WorldCover buckets) are
     therefore not linked as examples — host a CORS-enabled copy of such

@@ -1,4 +1,4 @@
-# Paris COG example (GitHub only — not on GitHub Pages)
+# Paris COG example (real IGN data — GitHub repository and GitHub Pages)
 
 Two real-world Paris rasters converted to Cloud Optimized GeoTIFFs that this
 library streams directly in CesiumJS by HTTP `Range` — no server-side tiling,
@@ -12,14 +12,18 @@ no tileserver:
 Coverage (orthophoto): 2.198°E–2.486°E, 48.806°N–48.915°N (21×12 km, central
 Paris and inner suburbs). The DEM covers 19×11 km of the same area.
 
-## Why GitHub only, not GitHub Pages?
+## On GitHub Pages
 
-Each COG is ~48 MB — comfortably under GitHub's 100 MB per-file limit for the
-repository, but too heavy for the GitHub Pages deployment (1 GB site limit,
-slow first paint) and unnecessary there: the Pages gallery already demos COG
-streaming with lightweight synthetic fixtures and live public COGs. The Pages
-workflow (`.github/workflows/pages.yml`) therefore copies only the explicit
-file list and intentionally leaves this folder out.
+This example **is** published on GitHub Pages, at `/paris-cog/` next to the
+demo index. The budget works out: each COG is ~48 MB (comfortably under
+GitHub's 100 MB per-file limit), and the whole site — Phase 1's 726 MB Paris
+PMTiles dataset plus these ~91 MB of COGs plus the Cesium assets and
+fixtures — is ~840 MB, still under the 1 GiB Pages limit. The workflow
+(`.github/workflows/pages.yml`) copies `index.html` and the two COGs
+explicitly. Because streaming only transfers the byte ranges Cesium asks
+for, page load does not download the 48 MB files wholesale — DevTools →
+Network shows 206 responses only. (This README itself is repo-only; the
+workflow does not copy it.)
 
 ## Why EPSG:4326 and downsampled (~1.5 m / ~3 m)?
 

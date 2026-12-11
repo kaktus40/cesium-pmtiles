@@ -6,8 +6,8 @@
     <link rel="icon" href="data:," />
     <title>Paris COG example — IGN orthophoto + RGE ALTI DEM streamed by HTTP Range</title>
     <!--
-      Standalone Paris real-data COG example (GitHub only, NOT deployed to
-      GitHub Pages — see README.md in this folder for why).
+      Standalone Paris real-data COG example — deployed on GitHub Pages
+      under /paris-cog/ (see README.md in this folder) and runnable locally.
 
       Serve it with the demo server from the repository root:
 
@@ -15,15 +15,19 @@
         node examples/cesium-demo/serve-demo.mjs
         → http://127.0.0.1:18081/paris-cog/
 
-      The server provides HTTP Range (206) plus the /dist and /cesium routes
-      this page uses. Optional query params:
+      Both the local server and the Pages workflow serve this page at
+      /paris-cog/ next to the site-wide /dist and /cesium assets, so all
+      asset references below are relative ("../dist/...", "../cesium/...")
+      and work unchanged under a Pages project sub-path. Locally the server
+      provides HTTP Range (206); GitHub Pages answers Range natively.
+      Optional query params:
         ?worker=0                       decode metadata + tiles on the main thread
     -->
-    <link href="/cesium/Widgets/widgets.css" rel="stylesheet" />
+    <link href="../cesium/Widgets/widgets.css" rel="stylesheet" />
     <script>
-      window.CESIUM_BASE_URL = '/cesium/';
+      window.CESIUM_BASE_URL = '../cesium/';
     </script>
-    <script src="/cesium/Cesium.js"></script>
+    <script src="../cesium/Cesium.js"></script>
     <style>
       html, body, #cesiumContainer {
         width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden;
@@ -55,13 +59,13 @@
     </div>
 
     <script type="module">
-      import { CogImageryProvider, CogTerrainProvider, createOfflineViewer } from '/dist/cesium/index.js';
+      import { CogImageryProvider, CogTerrainProvider, createOfflineViewer } from '../dist/cesium/index.js';
       import {
         RangeFetcher,
         createCogWorkerDecoder,
         readCogMetadata,
         getCogLonLatBounds,
-      } from '/dist/core/index.js';
+      } from '../dist/core/index.js';
 
       const params = new URLSearchParams(window.location.search);
       const statusEl = document.getElementById('status');
@@ -122,7 +126,7 @@
       try {
         const rangeFetcher = new RangeFetcher();
         const cogWorkerDecoder = workerOn
-          ? createCogWorkerDecoder('/dist/cog-worker.js')
+          ? createCogWorkerDecoder(new URL('../dist/cog-worker.js', window.location.href).href)
           : undefined;
 
         const imageryProvider = new CogImageryProvider({
