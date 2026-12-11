@@ -99,7 +99,7 @@
     "fake-indexeddb": "^6.2.9",
     "globals": "^17.15.0",
     "prettier": "^3.10.2",
-    "tsup": "^8.3.5",
+    "tsup": "^9.0.0",
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.75.0",
     "vitest": "^5.1.2"
