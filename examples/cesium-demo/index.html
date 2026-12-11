@@ -210,9 +210,10 @@
   <p class="note">
     Every dataset in this demo works on plain static hosting (GitHub Pages):
     the browser fetches everything directly — Sentinel-2 from its
-    CORS-enabled bucket, the synthetic fixtures from <code>/cog/</code> on
-    this origin, the Phase 1 PMTiles archives from <code>/data/</code>, and the
-    real-data Paris COGs from <code>/paris-cog/</code>.
+    CORS-enabled bucket, and the bundled datasets (synthetic <code>/cog/</code>
+    fixtures, Phase 1 PMTiles archives, real-data Paris COGs) from the public
+    R2 bucket on GitHub Pages, or same-origin locally via
+    <code>serve-demo.mjs</code>.
     There is deliberately no proxy anywhere; remote COGs hosted on
     CORS-less buckets (e.g. the public Copernicus/WorldCover buckets) are
     therefore not linked as examples — host a CORS-enabled copy of such

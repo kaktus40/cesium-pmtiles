@@ -11,14 +11,14 @@ permissions:
 # Publishing model (migrated from the Actions artifact flow):
 # this workflow builds `_site` and pushes it to the `gh-pages` branch
 # (single orphan commit per deploy); GitHub Pages serves that branch.
-# The previous `actions/deploy-pages` flow repeatedly failed here: the
-# site is ~840 MB (Paris PMTiles dataset + Paris COGs), GitHub-side
+# The previous `actions/deploy-pages` flow repeatedly failed here when
+# the site was ~840 MB (Paris PMTiles dataset + Paris COGs): GitHub-side
 # artifact sync/queueing exceeded the action's hard 10-minute polling
-# cap (the `timeout` input is clamped to 600000 ms server-side), and
-# the action cancelled healthy deployments in `syncing_files` /
-# `deployment_queued`. Branch publishing deploys asynchronously
-# server-side with no such cancel, and identical blobs already exist
-# in the repository object store, so pushes stay small.
+# cap. The heavy datasets now live in a public Cloudflare R2 bucket
+# (published by scripts/publish-r2-data.mjs; the demo pages reference
+# the R2 public URL on github.io, relative paths locally), so `_site`
+# is just the HTML/JS shell + Cesium assets. Branch publishing is kept
+# because it deploys asynchronously server-side with no such cancel.
 
 concurrency:
   group: pages
@@ -44,7 +44,7 @@ jobs:
 
       - name: Assemble GitHub Pages site
         run: |
-          mkdir -p _site/dist _site/data _site/cesium _site/cog _site/paris-cog
+          mkdir -p _site/dist _site/cesium _site/paris-cog
           cp examples/cesium-demo/index.html _site/index.html
           cp examples/cesium-demo/viewer.html _site/viewer.html
           cp examples/cesium-demo/paris.html _site/paris.html
@@ -52,39 +52,29 @@ jobs:
           cp examples/cesium-demo/phase3.html _site/phase3.html
           cp examples/cesium-demo/playground.html _site/playground.html
           cp examples/cesium-demo/compat.html _site/compat.html
-          # Only the COG fixtures the demo pages actually reference — an
-          # explicit allowlist, deliberately NOT a glob. Everything too big
-          # or unneeded for Pages stays out of the published site:
-          #   - unit-test-only fixtures (64x64 ramps, predictor/LZW/FP
-          #     variants, palette and s2-shaped fixtures): repo/local only;
-          #   - oversized local-only rasters in examples/COG/ (ESA
-          #     WorldCover ~102 MB, Copernicus DEM ~41 MB; gitignored).
-          # Real public COGs (Sentinel-2) are streamed remotely by the demo,
-          # never bundled. NOTE: examples/pmtiles_demo/ (~726 MB) IS copied
-          # below because the Phase 1 page cannot run without it, and the
-          # two real-data Paris COGs (~91 MB total, examples/paris-cog/) are
-          # copied too — together with the Cesium assets and fixtures the
-          # full site is ~840 MB, still under the 1 GiB Pages budget, and
-          # every published file stays under GitHub's 100 MB per-file limit.
-          cp examples/COG/test_imagery.cog.tif _site/cog/
-          cp examples/COG/test_terrain.cog.tif _site/cog/
-          cp examples/COG/test_terrain_int16_demo.cog.tif _site/cog/
-          cp examples/COG/test_terrain_float64_demo.cog.tif _site/cog/
-          cp examples/COG/test_jpeg.tif _site/cog/
-          cp examples/COG/test_webp.tif _site/cog/
+          # Datasets are NOT emitted here anymore: the Paris PMTiles
+          # archives (examples/pmtiles_demo/, ~726 MB), the two Paris COGs
+          # (~91 MB) and the demo COG fixtures live in the public R2 bucket
+          # (scripts/publish-r2-data.mjs mirrors them under data/,
+          # paris-cog/ and cog/; credentials in the gitignored .env).
+          # The demo pages reference the R2 public URL when served from
+          # github.io and same-origin relative paths locally, so this site
+          # is only the HTML/JS shell + Cesium assets (~tens of MB).
+          # Unit-test-only fixtures (64x64 ramps, predictor/LZW/FP variants,
+          # palette fixtures) stay repo/local only, as do the oversized
+          # local-only rasters (ESA WorldCover, Copernicus DEM; gitignored)
+          # unless published to R2 via --with-real-cogs. Real public COGs
+          # (Sentinel-2) are streamed remotely by the demo, never bundled.
           cp examples/paris-cog/index.html _site/paris-cog/
-          cp examples/paris-cog/paris-ortho-2021.cog.tif _site/paris-cog/
-          cp examples/paris-cog/paris-dem.cog.tif _site/paris-cog/
           cp dist/pmtiles-sw.js _site/pmtiles-sw.js
           cp -r dist/* _site/dist/
-          cp -r examples/pmtiles_demo/* _site/data/
           # Local CesiumJS assets for a fully static / air-gapped-ready demo (no CDN, no ion).
           cp node_modules/cesium/Build/Cesium/Cesium.js _site/cesium/
           cp -r node_modules/cesium/Build/Cesium/Widgets _site/cesium/Widgets
           cp -r node_modules/cesium/Build/Cesium/Workers _site/cesium/Workers
           cp -r node_modules/cesium/Build/Cesium/ThirdParty _site/cesium/ThirdParty
           cp -r node_modules/cesium/Build/Cesium/Assets _site/cesium/Assets
-          du -sh _site _site/cesium _site/data _site/paris-cog
+          du -sh _site _site/cesium _site/paris-cog
 
       # Same job as the build: publish_dir must exist on this runner.
       # (No separate deploy job / pages artifact anymore — see the

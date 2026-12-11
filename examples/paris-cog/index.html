@@ -86,8 +86,14 @@
         reloadWith({ worker: workerToggle.checked ? null : '0' }),
       );
 
-      const orthoUrl = new URL('./paris-ortho-2021.cog.tif', window.location.href).href;
-      const demUrl = new URL('./paris-dem.cog.tif', window.location.href).href;
+      // On GitHub Pages the two ~48 MB COGs live in the public R2 bucket
+      // (scripts/publish-r2-data.mjs); locally serve-demo.mjs serves the
+      // repo copies next to this page.
+      const PARIS_COG_BASE = location.hostname.endsWith('github.io')
+        ? 'https://pub-0b615742871545cc87052e2450dd9f44.r2.dev/paris-cog'
+        : '.';
+      const orthoUrl = new URL(`${PARIS_COG_BASE}/paris-ortho-2021.cog.tif`, window.location.href).href;
+      const demUrl = new URL(`${PARIS_COG_BASE}/paris-dem.cog.tif`, window.location.href).href;
 
       // Air-gapped-safe viewer (same helper as the main demo): no Cesium ion
       // defaults — the stock Viewer would request Cesium World Imagery with

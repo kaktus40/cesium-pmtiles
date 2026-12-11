@@ -212,13 +212,19 @@
       const baseUrl = new URL('./', window.location.href);
       const swPrefix = `${baseUrl.pathname}__pmtiles__/`;
 
-      // Defaults: single Paris dataset (examples/pmtiles_demo), served at /data/.
+      // Defaults: single Paris dataset (examples/pmtiles_demo). On GitHub
+      // Pages the heavy archives live in the public R2 bucket (see
+      // scripts/publish-r2-data.mjs) — Pages ships only this shell — while
+      // locally serve-demo.mjs serves the repo copies at /data/.
       // A single buildings variant is included: buildings_3dtiles
       // (8 shards, z16-z18, 472 root children — drapage stable).
+      const DATA_BASE = location.hostname.endsWith('github.io')
+        ? 'https://pub-0b615742871545cc87052e2450dd9f44.r2.dev/data'
+        : './data';
       const preset = {
-        terrain: './data/terrain_1m_z18.pmtiles',
-        imagery: './data/imagery_15cm_z18.shards.json',
-        buildings: './data/buildings_3dtiles.shards.json',
+        terrain: `${DATA_BASE}/terrain_1m_z18.pmtiles`,
+        imagery: `${DATA_BASE}/imagery_15cm_z18.shards.json`,
+        buildings: `${DATA_BASE}/buildings_3dtiles.shards.json`,
       };
       const terrainUrl = new URL(params.get('terrain') ?? preset.terrain, baseUrl).toString();
       const imageryParam = params.get('imagery') ?? preset.imagery;

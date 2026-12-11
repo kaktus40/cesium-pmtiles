@@ -87,6 +87,8 @@
   <script>
     const S2 = 'https://sentinel-cogs.s3.us-west-2.amazonaws.com/sentinel-s2-l2a-cogs/31/U/DP/2024/8/S2B_31UDP_20240805_0_L2A';
     const qs = (obj) => new URLSearchParams(obj).toString();
+    // Fixtures live in the R2 bucket on GitHub Pages, same-origin locally.
+    const COG_BASE = location.hostname.endsWith('github.io') ? 'https://pub-0b615742871545cc87052e2450dd9f44.r2.dev/cog' : 'cog';
 
     // Single source of truth for this page's sub-cases: `params` are the
     // viewer.html query parameters (shared viewer, Phase 2 parameters
@@ -117,17 +119,17 @@
       },
       synthetic: {
         label: 'Synthetic fixtures (imagery + terrain)',
-        params: qs({ cog: 'cog/test_imagery.cog.tif', cogTerrain: 'cog/test_terrain.cog.tif' }),
+        params: qs({ cog: `${COG_BASE}/test_imagery.cog.tif`, cogTerrain: `${COG_BASE}/test_terrain.cog.tif` }),
         summary: 'Bundled ground-truth pair (San Francisco extent): a known gradient draped on known sine-wave terrain — the reference every decoder change is checked against.',
         points: [
           'Subtlety — known answer: imagery goes black (NW corner) → red (east edge), green (south edge), blue diagonal bands; if a colour/place is wrong, decoding — not the data — is at fault.',
           'Subtlety — vertical exaggeration ×8: the synthetic DEM rises only −300…+500 m over ~230 km (slope < 1%), invisible at true scale, so the viewer exaggerates it.',
-          'Fully offline: same-origin /cog/ fixtures, no network or CORS involved — the fastest sanity check that Range streaming works at all.'
+          'Fully offline locally: same-origin /cog/ fixtures from serve-demo.mjs, no CORS involved — the fastest sanity check that Range streaming works at all (on GitHub Pages the same fixtures stream from the public R2 bucket instead).'
         ]
       },
       jpeg: {
         label: 'JPEG-in-TIFF imagery',
-        params: qs({ cog: 'cog/test_jpeg.tif' }),
+        params: qs({ cog: `${COG_BASE}/test_jpeg.tif` }),
         summary: 'A JPEG-compressed TIFF (compression 7, YCbCr): the browser’s own JPEG decoder decodes each internal COG tile.',
         points: [
           'Subtlety — codec-in-TIFF: TIFF stores JPEG tables (quantisation/Huffman, tag 347) beside each tile; the decoder splices them into a standalone JPEG stream per tile before handing it to createImageBitmap.',
@@ -137,7 +139,7 @@
       },
       webp: {
         label: 'WebP-in-TIFF imagery',
-        params: qs({ cog: 'cog/test_webp.tif' }),
+        params: qs({ cog: `${COG_BASE}/test_webp.tif` }),
         summary: 'A lossless WebP-compressed TIFF (compression 50001) — a 64×64 image stretched over lon 0..64° / lat 0..64°.',
         points: [
           'Subtlety — pixel size is not resolution: 1° pixels mean heavy smoothing when zoomed in; the fixture exists to prove the WebP codec path, not image quality.',
@@ -147,7 +149,7 @@
       },
       'terrain-int16': {
         label: 'Int16 DEM terrain',
-        params: qs({ cog: 'cog/test_imagery.cog.tif', cogTerrain: 'cog/test_terrain_int16_demo.cog.tif' }),
+        params: qs({ cog: `${COG_BASE}/test_imagery.cog.tif`, cogTerrain: `${COG_BASE}/test_terrain_int16_demo.cog.tif` }),
         summary: 'The synthetic sine-wave DEM re-encoded as Int16 (same extent/heights as the Float32 original), with the gradient imagery draped — streamed as a Cesium heightmap.',
         points: [
           'What you should see: exactly the “Synthetic fixtures” picture — gradient draped on sine-wave relief (×8 exaggeration), camera framed on lon −122.60..−120.55 / lat 35.85..37.90 at ~270 km. Identical visuals are the proof: only the sample encoding changed.',
@@ -158,7 +160,7 @@
       },
       'terrain-float64': {
         label: 'Float64 DEM terrain',
-        params: qs({ cog: 'cog/test_imagery.cog.tif', cogTerrain: 'cog/test_terrain_float64_demo.cog.tif' }),
+        params: qs({ cog: `${COG_BASE}/test_imagery.cog.tif`, cogTerrain: `${COG_BASE}/test_terrain_float64_demo.cog.tif` }),
         summary: 'The same sine-wave DEM stored as Float64 (exact values, no rounding), gradient imagery draped — the 64-bit sample path.',
         points: [
           'What you should see: again the identical “Synthetic fixtures” picture (same framing, same ×8 relief) — Float64 preserves the Float32 heights bit-for-bit, unlike Int16 rounding.',

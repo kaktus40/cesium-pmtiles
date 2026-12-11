@@ -222,17 +222,22 @@
 
   <script>
     const S2 = 'https://sentinel-cogs.s3.us-west-2.amazonaws.com/sentinel-s2-l2a-cogs/31/U/DP/2024/8/S2B_31UDP_20240805_0_L2A';
+    // Bundled datasets live in the R2 bucket on GitHub Pages (scripts/publish-r2-data.mjs),
+    // same-origin relative paths locally (serve-demo.mjs / repo files).
+    const R2_BASE = 'https://pub-0b615742871545cc87052e2450dd9f44.r2.dev';
+    const COG_BASE = location.hostname.endsWith('github.io') ? `${R2_BASE}/cog` : 'cog';
+    const DATA_BASE = location.hostname.endsWith('github.io') ? `${R2_BASE}/data` : 'data';
     const PRESETS = {
       'sentinel-tci': { cog: `${S2}/TCI.tif` },
       'sentinel-bands': {
         cogRed: `${S2}/B04.tif`, cogGreen: `${S2}/B03.tif`, cogBlue: `${S2}/B02.tif`, cogStretch: '3000',
       },
-      synthetic: { cog: 'cog/test_imagery.cog.tif', cogTerrain: 'cog/test_terrain.cog.tif' },
-      'terrain-only': { cogTerrain: 'cog/test_terrain_int16_demo.cog.tif' },
+      synthetic: { cog: `${COG_BASE}/test_imagery.cog.tif`, cogTerrain: `${COG_BASE}/test_terrain.cog.tif` },
+      'terrain-only': { cogTerrain: `${COG_BASE}/test_terrain_int16_demo.cog.tif` },
       'paris-pmtiles': {
-        terrain: 'data/terrain_1m_z18.pmtiles',
-        imagery: 'data/imagery_15cm_z18.shards.json',
-        buildings: 'data/buildings_3dtiles.shards.json',
+        terrain: `${DATA_BASE}/terrain_1m_z18.pmtiles`,
+        imagery: `${DATA_BASE}/imagery_15cm_z18.shards.json`,
+        buildings: `${DATA_BASE}/buildings_3dtiles.shards.json`,
       },
     };
 

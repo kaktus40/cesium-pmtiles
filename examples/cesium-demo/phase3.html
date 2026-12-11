@@ -87,6 +87,8 @@
   <script>
     const S2 = 'https://sentinel-cogs.s3.us-west-2.amazonaws.com/sentinel-s2-l2a-cogs/31/U/DP/2024/8/S2B_31UDP_20240805_0_L2A';
     const qs = (obj) => new URLSearchParams(obj).toString();
+    // Fixtures live in the R2 bucket on GitHub Pages, same-origin locally.
+    const COG_BASE = location.hostname.endsWith('github.io') ? 'https://pub-0b615742871545cc87052e2450dd9f44.r2.dev/cog' : 'cog';
 
     // Same datasets as Phase 2 (cog.html) plus worker=1: `params` are the
     // viewer.html query parameters, `worker=1` is the only difference.
@@ -94,7 +96,7 @@
       'synthetic-worker': {
         label: 'Synthetic COGs via Web Worker',
         params: qs({
-          cog: 'cog/test_imagery.cog.tif', cogTerrain: 'cog/test_terrain.cog.tif', worker: '1',
+          cog: `${COG_BASE}/test_imagery.cog.tif`, cogTerrain: `${COG_BASE}/test_terrain.cog.tif`, worker: '1',
         }),
         summary: 'Phase 2’s ground-truth pair (gradient imagery + sine terrain) with every decode job offloaded — the fastest A/B check.',
         points: [
@@ -117,7 +119,7 @@
       },
       'jpeg-worker': {
         label: 'JPEG-in-TIFF via Web Worker',
-        params: qs({ cog: 'cog/test_jpeg.tif', worker: '1' }),
+        params: qs({ cog: `${COG_BASE}/test_jpeg.tif`, worker: '1' }),
         summary: 'JPEG-in-TIFF tiles decoded by the browser JPEG decoder inside the worker.',
         points: [
           'What moves: the tag-347 table splicing and the browser image decode (createImageBitmap + OffscreenCanvas) — work that would otherwise block the main thread per tile.',
@@ -127,7 +129,7 @@
       },
       'webp-worker': {
         label: 'WebP-in-TIFF via Web Worker',
-        params: qs({ cog: 'cog/test_webp.tif', worker: '1' }),
+        params: qs({ cog: `${COG_BASE}/test_webp.tif`, worker: '1' }),
         summary: 'Lossless WebP-in-TIFF tiles decoded in the worker (64×64 over lon/lat 0..64°).',
         points: [
           'What moves: WebP bitstream decoding of every internal tile, off the main thread; results transfer back as sample buffers.',

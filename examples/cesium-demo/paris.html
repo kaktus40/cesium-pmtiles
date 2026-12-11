@@ -92,7 +92,7 @@
         summary: "A Service Worker serves the PMTiles tiles through virtual URLs; Cesium never sees the archives.",
         points: [
           'pmtiles-sw.js registers on this origin and intercepts Cesium tile/model requests under /__pmtiles__/<alias>/…; Cesium loads ordinary-looking URLs.',
-          'The worker answers with HTTP Range reads against the shards plus correct Content-Type / Cache-Control — in DevTools → Network the tile URLs are virtual, the bytes come from /data/*.pmtiles (206 responses).',
+          'The worker answers with HTTP Range reads against the shards plus correct Content-Type / Cache-Control — in DevTools → Network the tile URLs are virtual, the bytes come from the dataset archives (206 responses — /data/*.pmtiles locally, the public R2 bucket on GitHub Pages).',
           'If Service Workers are unavailable (Firefox Private Browsing, non-HTTPS), the viewer automatically falls back to Mode B — same dataset, same view.'
         ]
       },

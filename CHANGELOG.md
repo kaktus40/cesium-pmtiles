@@ -33,6 +33,13 @@ Trusted Publishing with `--provenance`). Note that npm only ever carried
 
 - The release workflow now runs the same gates as CI before publishing
   (`lint` and `test:coverage` added; `typecheck` already covers tests).
+- Demo datasets moved off GitHub Pages to a public Cloudflare R2 bucket:
+  `scripts/publish-r2-data.mjs` mirrors `examples/pmtiles_demo/` (`data/`),
+  the Paris COGs (`paris-cog/`) and the demo COG fixtures (`cog/`) to the
+  bucket configured in the gitignored `.env`; `pages.yml` no longer emits
+  those resources (the site is just the HTML/JS shell + Cesium assets) and
+  the demo pages reference the R2 public URL on `github.io` (same-origin
+  relative paths locally).
 
 ## [0.4.1] — 2026-12-11
 
