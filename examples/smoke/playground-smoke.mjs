@@ -76,10 +76,19 @@ const steps = `(async () => {
   // so the probe must grade it streamable (first pasted URL wins).
   $('cogUrl').value = 'cog/test_imagery.cog.tif';
   $('hostDiagBtn').click();
-  for (let i = 0; i < 50 && !($('hostDiagSummary').textContent || '').includes('serve Range-streamed data'); i++) {
+  // Generous budget: the click dynamically imports dist/core and probes,
+  // which is instant locally but can take several seconds on a loaded CI
+  // runner (5 s was observed expiring there while passing locally). Stop
+  // on any terminal verdict (pass, fail, or import error), not just pass.
+  const isTerminal = (text) =>
+    text.includes('can serve Range-streamed data') ||
+    text.includes('is not suitable as-is') ||
+    text.includes('Could not run the host diagnostic');
+  for (let i = 0; i < 300 && !isTerminal($('hostDiagSummary').textContent || ''); i++) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  out.diagOk = ($('hostDiagSummary').textContent || '').includes('can serve Range-streamed data');
+  out.diagSummary = $('hostDiagSummary').textContent || '';
+  out.diagOk = out.diagSummary.includes('can serve Range-streamed data');
   const diagItems = [...document.querySelectorAll('#hostDiagResults li')];
   out.diagCheckCount = diagItems.length;
   out.diagRangePass = diagItems.some((li) => li.className === 'pass' && li.textContent.includes('206 Partial Content'));
@@ -150,7 +159,15 @@ try {
   let failed = 0;
   for (const [name, ok] of checks) {
     console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}`);
-    if (!ok) failed++;
+    if (!ok) {
+      failed++;
+      // Diagnostics for the (CI-only, historically) flaky host-diagnostic
+      // check: surface exactly what the playground reported.
+      if (name.startsWith('host diagnostic')) {
+        console.log(`       summary: ${out.diagSummary ?? '(none)'}`);
+        console.log(`       checks=${out.diagCheckCount} rangePass=${out.diagRangePass}`);
+      }
+    }
   }
   console.log(`\n${checks.length - failed}/${checks.length} playground smoke checks passed.`);
   if (failed) process.exitCode = 1;
