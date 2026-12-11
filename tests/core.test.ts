@@ -603,6 +603,7 @@ describe('PMTilesSwRouter', () => {
     };
     const router = new PMTilesSwRouter({
       fetchImpl: mockFetch as unknown as typeof fetch,
+      fullResponseCacheSize: 0,
       datasets: {
         rgealti: {
           url: 'https://cdn.example/rgealti.pmtiles',

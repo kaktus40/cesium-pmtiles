@@ -299,6 +299,7 @@ describe('PMTilesSwRouter metadata cache', () => {
     const uncached = new PMTilesSwRouter({
       fetchImpl: mockFetch as unknown as typeof fetch,
       metadataCacheSize: 0,
+      fullResponseCacheSize: 0,
       datasets: { data: config },
     });
     metaSpy.mockClear();
