@@ -64,6 +64,14 @@ export interface PMTilesSwOptions {
    * entries.
    */
   metadataCacheSize?: number;
+  /**
+   * Maximum complete HTTP responses kept in the router cache
+   * (default: 128; `0` disables). Keyed by dataset alias and resource
+   * path; avoids re-fetching, re-decompressing, and re-serialising on
+   * repeated Cesium requests for the same tile or metadata resource.
+   * Re-registering a dataset drops its entries.
+   */
+  fullResponseCacheSize?: number;
 }
 
 const TILE_REGEX = /^(\d+)\/(\d+)\/(\d+)\.(terrain|webp|png|jpe?g|glb|pbf|mvt)$/i;
@@ -85,6 +93,16 @@ interface CachedMetadataBody {
   body: string | ArrayBuffer;
   /** MIME type for the response `Content-Type` header. */
   contentType: string;
+}
+
+/** One complete HTTP response held by the router's full-response cache. */
+interface CachedFullResponse {
+  /** Response body (immutable ArrayBuffer). */
+  body: ArrayBuffer;
+  /** MIME type for the response `Content-Type` header. */
+  contentType: string;
+  /** Optional ETag to echo back to the client. */
+  etag?: string;
 }
 
 function normalizeFormat(ext: string): TileFormat {
@@ -111,6 +129,8 @@ export class PMTilesSwRouter {
   private readonly decompressedCache: PromiseLruCache<ArrayBuffer>;
   /** Serialised metadata bodies by `${alias}:${resourcePath}` (`null` = absent). */
   private readonly metadataCache: PromiseLruCache<CachedMetadataBody | null>;
+  /** Complete HTTP responses by `${alias}:${resourcePath}` (body + content type + etag). */
+  private readonly fullResponseCache: PromiseLruCache<CachedFullResponse | null>;
 
   constructor(options: PMTilesSwOptions = {}) {
     this.prefix = options.prefix ?? '/__pmtiles__/';
@@ -120,6 +140,9 @@ export class PMTilesSwRouter {
     );
     this.metadataCache = new PromiseLruCache<CachedMetadataBody | null>(
       Math.max(0, options.metadataCacheSize ?? 64),
+    );
+    this.fullResponseCache = new PromiseLruCache<CachedFullResponse | null>(
+      Math.max(0, options.fullResponseCacheSize ?? 128),
     );
     if (options.datasets) {
       this.registerDatasets(options.datasets);
@@ -149,6 +172,7 @@ export class PMTilesSwRouter {
       // the previous dataset at this alias are never replayed.
       this.metadataCache.deleteByPrefix(`${alias}:`);
       this.decompressedCache.deleteByPrefix(`${alias}:`);
+      this.fullResponseCache.deleteByPrefix(`${alias}:`);
     }
   }
 
@@ -194,86 +218,108 @@ export class PMTilesSwRouter {
     const { source, requestYScheme } = entry;
 
     try {
-      // 1. Tile request: {z}/{x}/{y}.{ext}
-      const tileMatch = TILE_REGEX.exec(resourcePath);
-      if (tileMatch) {
-        const z = Number(tileMatch[1]);
-        const x = Number(tileMatch[2]);
-        const y = Number(tileMatch[3]);
-        const ext = tileMatch[4]!.toLowerCase();
-        const format = normalizeFormat(ext);
-
-        const incomingScheme: YScheme =
-          requestYScheme ?? (format === 'terrain' ? 'tms' : 'xyz');
-
-        const tile = await source.getTile(z, x, y, incomingScheme);
-        if (!tile) {
-          return new Response(null, { status: 404, statusText: 'Tile Not Found' });
-        }
-
-        let bodyData: ArrayBuffer = tile.data;
-        if ((ext === 'terrain' || ext === 'glb') && (tile.isGzipped || isGzipBytes(bodyData))) {
-          const compressed = new Uint8Array(bodyData);
-          bodyData = await this.decompressedCache.getOrLoad(
-            `${alias}:${z}/${x}/${y}.${ext}`,
-            async () =>
-              toStandaloneArrayBuffer(
-                await decompressGzip(compressed, source.config.decompressGzip),
-              ),
-          );
-        }
-
-        const headers: Record<string, string> = {
-          'Content-Type': CONTENT_TYPES[ext] ?? 'application/octet-stream',
-          'Cache-Control': 'public, max-age=86400',
-        };
-        if (tile.etag) {
-          headers['ETag'] = tile.etag;
-        }
-
-        return new Response(bodyData, { status: 200, headers });
-      }
-
-      // 2. Subtileset request: sub/*.json (serialised body cached)
-      if (resourcePath.startsWith('sub/') && resourcePath.endsWith('.json')) {
-        const cached = await this.getMetadataCached(alias, resourcePath, async () => {
-          const sub = await source.getSubtileset(resourcePath);
-          if (!sub) return null;
-          return {
-            body: toStandaloneArrayBuffer(sub.data),
-            contentType: 'application/json',
-          } satisfies CachedMetadataBody;
-        });
-        if (!cached) {
-          return new Response(null, { status: 404, statusText: 'Subtileset Not Found' });
-        }
-        return new Response(cached.body as BodyInit, {
-          status: 200,
-          headers: { 'Content-Type': cached.contentType },
-        });
-      }
-
-      // 3. Root metadata resources: layer.json, tileset.json, tilemapresource.xml
-      // (serialised body cached; XML keeps its content type)
-      const cached = await this.getMetadataCached(alias, resourcePath, async () => {
-        const meta = await source.getMetadataResource(resourcePath);
-        if (meta === undefined || meta === null) return null;
-        return {
-          body: typeof meta === 'string' ? meta : JSON.stringify(meta),
-          contentType: resourcePath.endsWith('.xml') ? 'application/xml' : 'application/json',
-        } satisfies CachedMetadataBody;
-      });
+      // Full-response cache: avoid re-fetching, re-decompressing, and
+      // re-serialising on repeated Cesium requests for the same tile or
+      // metadata resource. Concurrent duplicates coalesce onto one
+      // `produceFullResponse` execution.
+      const fullCacheKey = `${alias}:${resourcePath}`;
+      const cached = await this.fullResponseCache.getOrLoad(fullCacheKey, () =>
+        this.produceFullResponse(alias, resourcePath, source, requestYScheme),
+      );
       if (!cached) {
         return new Response(null, { status: 404 });
       }
-      return new Response(cached.body as BodyInit, {
+      return new Response(cached.body, {
         status: 200,
-        headers: { 'Content-Type': cached.contentType },
+        headers: {
+          'Content-Type': cached.contentType,
+          'Cache-Control': 'public, max-age=86400',
+          ...(cached.etag ? { 'ETag': cached.etag } : {}),
+        },
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return new Response(`PMTiles SW Error: ${message}`, { status: 500 });
     }
+  }
+
+  /**
+   * Produce the full response body for one `${alias}:${resourcePath}`
+   * request: tile, subtileset, or metadata resource. Used by
+   * `fullResponseCache` so repeated Cesium requests skip the archive
+   * lookup, decompression, and serialisation entirely.
+   */
+  private async produceFullResponse(
+    alias: string,
+    resourcePath: string,
+    source: ShardedPMTilesSource,
+    requestYScheme?: YScheme,
+  ): Promise<CachedFullResponse | null> {
+    // 1. Tile request: {z}/{x}/{y}.{ext}
+    const tileMatch = TILE_REGEX.exec(resourcePath);
+    if (tileMatch) {
+      const z = Number(tileMatch[1]);
+      const x = Number(tileMatch[2]);
+      const y = Number(tileMatch[3]);
+      const ext = tileMatch[4]!.toLowerCase();
+      const format = normalizeFormat(ext);
+
+      const incomingScheme: YScheme =
+        requestYScheme ?? (format === 'terrain' ? 'tms' : 'xyz');
+
+      const tile = await source.getTile(z, x, y, incomingScheme);
+      if (!tile) {
+        return null;
+      }
+
+      let bodyData: Uint8Array = new Uint8Array(tile.data);
+      if ((ext === 'terrain' || ext === 'glb') && (tile.isGzipped || isGzipBytes(bodyData))) {
+        // Keep using the decompressed-body cache for the fallback path
+        // (fullResponseCacheSize = 0); when fullResponseCache is on, the
+        // final result is cached anyway so this is a no-op hit.
+        bodyData = new Uint8Array(
+          await this.decompressedCache.getOrLoad(
+            `${alias}:${z}/${x}/${y}.${ext}`,
+            async () =>
+              toStandaloneArrayBuffer(
+                await decompressGzip(bodyData, source.config.decompressGzip),
+              ),
+          ),
+        );
+      }
+
+      return {
+        body: bodyData.buffer.slice(
+          bodyData.byteOffset,
+          bodyData.byteOffset + bodyData.byteLength,
+        ) as ArrayBuffer,
+        contentType: CONTENT_TYPES[ext] ?? 'application/octet-stream',
+        ...(tile.etag ? { etag: tile.etag } : {}),
+      };
+    }
+
+    // 2. Subtileset request: sub/*.json
+    if (resourcePath.startsWith('sub/') && resourcePath.endsWith('.json')) {
+      const sub = await source.getSubtileset(resourcePath);
+      if (!sub) {
+        return null;
+      }
+      return {
+        body: toStandaloneArrayBuffer(sub.data),
+        contentType: 'application/json',
+      };
+    }
+
+    // 3. Root metadata resources: layer.json, tileset.json, tilemapresource.xml
+    const meta = await source.getMetadataResource(resourcePath);
+    if (meta === undefined || meta === null) {
+      return null;
+    }
+    const text = typeof meta === 'string' ? meta : JSON.stringify(meta);
+    return {
+      body: new TextEncoder().encode(text).buffer,
+      contentType: resourcePath.endsWith('.xml') ? 'application/xml' : 'application/json',
+    };
   }
 }
 

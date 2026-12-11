@@ -132,6 +132,22 @@ export class PromiseLruCache<V> {
   }
 
   /**
+   * Store a resolved value under `key`, refreshing recency and evicting
+   * least-recently-used entries if over capacity. Useful when the value
+   * is already known (e.g. a response body computed outside the cache).
+   */
+  set(key: string, value: V): void {
+    if (this.maxEntries <= 0) return;
+    if (this.map.has(key)) {
+      this.map.delete(key);
+    } else if (this.map.size >= this.maxEntries) {
+      const oldest = this.map.keys().next().value;
+      if (oldest !== undefined && oldest !== key) this.map.delete(oldest);
+    }
+    this.map.set(key, Promise.resolve(value));
+  }
+
+  /**
    * Remove `key` if present, notifying `onEvict`. Returns whether an
    * entry was present.
    */
