@@ -13,15 +13,21 @@
  * bodies (`decompressedTileCacheSize`, default 128) so a tile Cesium
  * revisits after evicting its own cache does not pay the gunzip again.
  * Cached buffers are shared read-only; `new Response(buffer)` copies
- * them into the response body.
+ * them into the response body. Serialised metadata responses
+ * (`tileset.json`, `layer.json`, `sub/*.json`, …) are likewise cached
+ * per alias+resource (`metadataCacheSize`, default 64), so Cesium
+ * re-loading a tileset does not re-resolve, re-serialise, or re-fetch
+ * them through the worker; re-registering a dataset drops its entries.
  */
 import {
   DatasetConfig,
+  PromiseLruCache,
   decompressGzip,
   isGzipBytes,
   ShardedPMTilesSource,
   TileFormat,
   YScheme,
+  toStandaloneArrayBuffer,
 } from '../core';
 
 /**
@@ -50,6 +56,14 @@ export interface PMTilesSwOptions {
    * coordinates; concurrent duplicates coalesce, failures self-evict.
    */
   decompressedTileCacheSize?: number;
+  /**
+   * Maximum serialised metadata responses kept in the router cache
+   * (default: 64; `0` disables). Keyed by dataset alias and resource
+   * path (`tileset.json`, `layer.json`, `sub/…`); concurrent duplicates
+   * coalesce, failures self-evict, re-registering a dataset drops its
+   * entries.
+   */
+  metadataCacheSize?: number;
 }
 
 const TILE_REGEX = /^(\d+)\/(\d+)\/(\d+)\.(terrain|webp|png|jpe?g|glb|pbf|mvt)$/i;
@@ -65,23 +79,12 @@ const CONTENT_TYPES: Record<string, string> = {
   mvt: 'application/vnd.mapbox-vector-tile',
 };
 
-/**
- * Return `bytes` as an `ArrayBuffer` without copying when it already
- * spans its whole standalone buffer (the usual case after
- * `decompressGzip`); copy only for partial views.
- */
-function toStandaloneArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  if (
-    bytes.byteOffset === 0 &&
-    bytes.buffer.byteLength === bytes.byteLength &&
-    bytes.buffer instanceof ArrayBuffer
-  ) {
-    return bytes.buffer;
-  }
-  return bytes.buffer.slice(
-    bytes.byteOffset,
-    bytes.byteOffset + bytes.byteLength,
-  ) as ArrayBuffer;
+/** One serialised metadata response body held by the router cache. */
+interface CachedMetadataBody {
+  /** Response body (immutable text, or a read-only shared buffer). */
+  body: string | ArrayBuffer;
+  /** MIME type for the response `Content-Type` header. */
+  contentType: string;
 }
 
 function normalizeFormat(ext: string): TileFormat {
@@ -104,14 +107,20 @@ export class PMTilesSwRouter {
   private prefix: string;
   private readonly sources = new Map<string, { source: ShardedPMTilesSource; requestYScheme?: YScheme }>();
   private readonly fetchImpl?: typeof fetch;
-  private readonly decompressedCacheSize: number;
-  /** Decompressed terrain/GLB bodies by `${alias}:${z}/${x}/${y}.${ext}` (promises, true LRU). */
-  private readonly decompressedCache = new Map<string, Promise<ArrayBuffer>>();
+  /** Decompressed terrain/GLB bodies by `${alias}:${z}/${x}/${y}.${ext}`. */
+  private readonly decompressedCache: PromiseLruCache<ArrayBuffer>;
+  /** Serialised metadata bodies by `${alias}:${resourcePath}` (`null` = absent). */
+  private readonly metadataCache: PromiseLruCache<CachedMetadataBody | null>;
 
   constructor(options: PMTilesSwOptions = {}) {
     this.prefix = options.prefix ?? '/__pmtiles__/';
     this.fetchImpl = options.fetchImpl;
-    this.decompressedCacheSize = Math.max(0, options.decompressedTileCacheSize ?? 128);
+    this.decompressedCache = new PromiseLruCache<ArrayBuffer>(
+      Math.max(0, options.decompressedTileCacheSize ?? 128),
+    );
+    this.metadataCache = new PromiseLruCache<CachedMetadataBody | null>(
+      Math.max(0, options.metadataCacheSize ?? 64),
+    );
     if (options.datasets) {
       this.registerDatasets(options.datasets);
     }
@@ -135,6 +144,11 @@ export class PMTilesSwRouter {
         source: new ShardedPMTilesSource(config, { fetchImpl: this.fetchImpl }),
         requestYScheme: config.requestYScheme,
       });
+      // A re-registered alias serves a fresh source: drop its cached
+      // metadata bodies (and decompressed tiles) so stale bytes from
+      // the previous dataset at this alias are never replayed.
+      this.metadataCache.deleteByPrefix(`${alias}:`);
+      this.decompressedCache.deleteByPrefix(`${alias}:`);
     }
   }
 
@@ -148,29 +162,17 @@ export class PMTilesSwRouter {
   }
 
   /**
-   * Run `produce()` (one gzip decompression) through the decompressed-body
-   * LRU: concurrent duplicates coalesce onto one gunzip, hits refresh
-   * recency, failures self-evict so the next request retries.
+   * Serialised metadata body for `${alias}:${resourcePath}` through the
+   * metadata LRU (see `metadataCacheSize`): concurrent duplicates
+   * coalesce, hits refresh recency, failures self-evict, and a resolved
+   * `null` (absent resource) stays cached until the alias re-registers.
    */
-  private decompressTileCached(key: string, produce: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> {
-    if (this.decompressedCacheSize <= 0) return produce();
-    const cached = this.decompressedCache.get(key);
-    if (cached) {
-      this.decompressedCache.delete(key);
-      this.decompressedCache.set(key, cached);
-      return cached;
-    }
-    const promise = produce();
-    this.decompressedCache.set(key, promise);
-    promise.catch(() => {
-      if (this.decompressedCache.get(key) === promise) this.decompressedCache.delete(key);
-    });
-    while (this.decompressedCache.size > this.decompressedCacheSize) {
-      const oldest = this.decompressedCache.keys().next().value;
-      if (oldest === undefined || oldest === key) break;
-      this.decompressedCache.delete(oldest);
-    }
-    return promise;
+  private getMetadataCached(
+    alias: string,
+    resourcePath: string,
+    produce: () => Promise<CachedMetadataBody | null>,
+  ): Promise<CachedMetadataBody | null> {
+    return this.metadataCache.getOrLoad(`${alias}:${resourcePath}`, produce);
   }
 
   async handleRequest(request: Request): Promise<Response> {
@@ -212,7 +214,7 @@ export class PMTilesSwRouter {
         let bodyData: ArrayBuffer = tile.data;
         if ((ext === 'terrain' || ext === 'glb') && (tile.isGzipped || isGzipBytes(bodyData))) {
           const compressed = new Uint8Array(bodyData);
-          bodyData = await this.decompressTileCached(
+          bodyData = await this.decompressedCache.getOrLoad(
             `${alias}:${z}/${x}/${y}.${ext}`,
             async () =>
               toStandaloneArrayBuffer(
@@ -232,36 +234,41 @@ export class PMTilesSwRouter {
         return new Response(bodyData, { status: 200, headers });
       }
 
-      // 2. Subtileset request: sub/*.json
+      // 2. Subtileset request: sub/*.json (serialised body cached)
       if (resourcePath.startsWith('sub/') && resourcePath.endsWith('.json')) {
-        const sub = await source.getSubtileset(resourcePath);
-        if (!sub) {
+        const cached = await this.getMetadataCached(alias, resourcePath, async () => {
+          const sub = await source.getSubtileset(resourcePath);
+          if (!sub) return null;
+          return {
+            body: toStandaloneArrayBuffer(sub.data),
+            contentType: 'application/json',
+          } satisfies CachedMetadataBody;
+        });
+        if (!cached) {
           return new Response(null, { status: 404, statusText: 'Subtileset Not Found' });
         }
-        return new Response(sub.data as unknown as BodyInit, {
+        return new Response(cached.body as BodyInit, {
           status: 200,
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': cached.contentType },
         });
       }
 
       // 3. Root metadata resources: layer.json, tileset.json, tilemapresource.xml
-      const meta = await source.getMetadataResource(resourcePath);
-      if (meta === undefined || meta === null) {
+      // (serialised body cached; XML keeps its content type)
+      const cached = await this.getMetadataCached(alias, resourcePath, async () => {
+        const meta = await source.getMetadataResource(resourcePath);
+        if (meta === undefined || meta === null) return null;
+        return {
+          body: typeof meta === 'string' ? meta : JSON.stringify(meta),
+          contentType: resourcePath.endsWith('.xml') ? 'application/xml' : 'application/json',
+        } satisfies CachedMetadataBody;
+      });
+      if (!cached) {
         return new Response(null, { status: 404 });
       }
-
-      if (resourcePath.endsWith('.xml')) {
-        const xmlBody = typeof meta === 'string' ? meta : JSON.stringify(meta);
-        return new Response(xmlBody, {
-          status: 200,
-          headers: { 'Content-Type': 'application/xml' },
-        });
-      }
-
-      const jsonBody = typeof meta === 'string' ? meta : JSON.stringify(meta);
-      return new Response(jsonBody, {
+      return new Response(cached.body as BodyInit, {
         status: 200,
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': cached.contentType },
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
