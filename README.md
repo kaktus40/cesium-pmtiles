@@ -62,7 +62,7 @@ npm test
 node examples/cesium-demo/serve-demo.mjs
 ```
 
-Open `http://127.0.0.1:18081/` in your browser (the demo server's default port is 18081; override with `PORT=…`). `index.html` is the demo index presenting the three phases in reading order — **Phase 1: Paris PMTiles** (`/paris.html`, the original bundled demo), **Phase 2: COG streaming** (`/cog.html`) and **Phase 3: Web Worker decoding** (`/phase3.html`). Each phase page embeds the viewer and switches its sub-cases with in-page tabs (each COG tab explains that sub-case's subtlety), so you never leave the page. `/viewer.html` is the Cesium viewer shared by all phases (Phase 1 by default, camera framing Paris in 3D; any `?cog*=` parameter switches it to Phase 2, and the HUD badge shows the active phase). (Old `/?cog=…` links still work: the index forwards viewer parameters to `viewer.html`.)
+Open `http://127.0.0.1:18081/` in your browser (the demo server's default port is 18081; override with `PORT=…`). `index.html` is the demo index presenting the three phases in reading order — **Phase 1: Paris PMTiles** (`/paris.html`, the original bundled demo), **Phase 2: COG streaming** (`/cog.html`) and **Phase 3: Web Worker decoding** (`/phase3.html`) — plus a **Playground** (`/playground.html`) sandbox for loading any COG by URL (imagery/terrain/band-triplet inputs, worker/prefetch toggles, presets, shareable URLs). Each phase page embeds the viewer and switches its sub-cases with in-page tabs (each COG tab explains that sub-case's subtlety), so you never leave the page. `/viewer.html` is the Cesium viewer shared by all phases (Phase 1 by default, camera framing Paris in 3D; any `?cog*=` parameter switches it to Phase 2, and the HUD badge shows the active phase). (Old `/?cog=…` links still work: the index forwards viewer parameters to `viewer.html`.)
 
 To try the included COG test files instead (imagery + terrain over the same synthetic extent):
 
@@ -94,7 +94,7 @@ node examples/cesium-demo/serve-demo.mjs --data-dir /path/to/your/archives
 
 - **Local build (`npm run build`)**: outputs ESM modules (`.js`), TypeScript declarations (`.d.ts`), the standalone Service Worker (`dist/pmtiles-sw.js`), and the COG decode worker (`dist/cog-worker.js`) into `dist/`. Serve `dist/cog-worker.js` at the URL passed as `cogWorkerUrl` (or to `createCogWorkerDecoder`) when using Phase 3 worker mode. Granular subpath entries keep bundles lean: import `cesium-pmtiles/pmtiles` for PMTiles-only apps (no COG decoder shipped) or `cesium-pmtiles/cog` for COG-only apps; the root and `/cesium` entries remain full-API.
 - **GitHub Actions CI (`.github/workflows/ci.yml`)**: on every push/PR to `main`, runs `typecheck`, `test`, `build`, verifies `.js` and `.d.ts` outputs, and uploads `dist/` as a downloadable artifact (`cesium-pmtiles-dist`).
-- **GitHub Pages (`.github/workflows/pages.yml`)**: builds and deploys the demo site (`index.html` demo index presenting all phases, `paris.html` Phase 1 page, `cog.html` Phase 2 page, `phase3.html` Phase 3 page, `viewer.html`, `pmtiles-sw.js`, `dist/`, synthetic COG fixtures under `cog/`, and `examples/pmtiles_demo/`).
+- **GitHub Pages (`.github/workflows/pages.yml`)**: builds and deploys the demo site (`index.html` demo index presenting all phases, `paris.html` Phase 1 page, `cog.html` Phase 2 page, `phase3.html` Phase 3 page, `playground.html` sandbox, `viewer.html`, `pmtiles-sw.js`, `dist/`, synthetic COG fixtures under `cog/`, and `examples/pmtiles_demo/`).
 
 ---
 

@@ -49,12 +49,14 @@ function resolveFilePath(urlPath) {
     urlPath === '/viewer.html' ||
     urlPath === '/paris.html' ||
     urlPath === '/cog.html' ||
-    urlPath === '/phase3.html'
+    urlPath === '/phase3.html' ||
+    urlPath === '/playground.html'
   ) {
     // Cesium viewer itself plus the three phase host pages embedding it:
     // paris.html (Phase 1 — Paris PMTiles, Mode A/B tabs), cog.html
     // (Phase 2 — COG sub-case tabs), phase3.html (Phase 3 — Web Worker
-    // tabs). `/` above is the demo index presenting all phases.
+    // tabs), playground.html (IMPROVEMENTS 3.2 — sandbox: any COG URL).
+    // `/` above is the demo index presenting all phases.
     return join(import.meta.dirname, urlPath.slice(1));
   }
   if (urlPath === '/pmtiles-sw.js') {
@@ -169,6 +171,7 @@ server.listen(port, '127.0.0.1', () => {
   console.log(`  Phase 1 (Paris PMTiles): http://127.0.0.1:${port}/paris.html`);
   console.log(`  Phase 2 (COG gallery):   http://127.0.0.1:${port}/cog.html`);
   console.log(`  Phase 3 (Web Worker):    http://127.0.0.1:${port}/phase3.html`);
+  console.log(`  Playground (any COG):    http://127.0.0.1:${port}/playground.html`);
   console.log(`  Viewer (advanced):       http://127.0.0.1:${port}/viewer.html`);
   console.log(`  Paris COG (GitHub only): http://127.0.0.1:${port}/paris-cog/`);
   console.log(`Archives directory (/data/): ${dataDir}`);

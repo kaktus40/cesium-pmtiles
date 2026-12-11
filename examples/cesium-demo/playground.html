@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<!--
+  Playground page (IMPROVEMENTS 3.2) — the "sandbox" host: paste any COG URL
+  (imagery and/or a numeric DEM, or a Sentinel-2-style R/G/B band triplet),
+  optionally enable the Web Worker / neighbour-prefetch knobs, hit Load, and
+  the shared viewer (viewer.html) streams it directly from its origin. There
+  is deliberately NO proxy: the URL you paste must be CORS-readable and serve
+  HTTP Range (206) responses, exactly like the preset pages — so the same
+  playground works unchanged on localhost and on GitHub Pages.
+
+  The current dataset is mirrored into this page's own query string
+  (?cog=…&cogTerrain=…), so a playground URL is directly shareable/bookmarkable:
+  opening it reloads the same dataset. Relative paths (e.g. cog/test_imagery.cog.tif)
+  resolve against the demo directory, like viewer.html's own parameters.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Playground — load any COG by URL — cesium-pmtiles</title>
+  <style>
+    html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; background: #111; color: #eee; }
+    body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+    header { padding: 10px 14px; background: #1b1b1f; border-bottom: 1px solid #333; flex: none; max-height: 52vh; overflow-y: auto; }
+    h1 { font-size: 16px; margin: 0; font-weight: 600; }
+    p.intro { margin: 6px 0 8px; font-size: 13px; color: #c9d1d9; max-width: 960px; line-height: 1.55; }
+    p.intro code { color: #9db8dd; }
+    .page-links { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; margin-bottom: 8px; }
+    .page-links a { color: #7dd3fc; }
+    form#sandbox { display: flex; flex-direction: column; gap: 8px; max-width: 980px; }
+    .field { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
+    .field label { min-width: 170px; color: #c9d1d9; }
+    .field input[type="url"], .field input[type="text"] {
+      flex: 1 1 340px; min-width: 220px; background: #0b1220; color: #f8fafc;
+      border: 1px solid #334155; border-radius: 6px; padding: 6px 8px; font-size: 13px;
+    }
+    .field input[type="number"] {
+      width: 90px; background: #0b1220; color: #f8fafc;
+      border: 1px solid #334155; border-radius: 6px; padding: 6px 8px; font-size: 13px;
+    }
+    .field .hint { font-size: 11.5px; color: #7d8aa0; flex-basis: 100%; padding-left: 178px; }
+    fieldset { border: 1px solid #334155; border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; }
+    legend { font-size: 12.5px; color: #9db8dd; padding: 0 4px; }
+    button#loadBtn {
+      align-self: flex-start; background: #0284c7; color: #fff; border: 0; border-radius: 999px;
+      padding: 7px 18px; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    button#loadBtn:hover { background: #0369a1; }
+    .preset {
+      color: #cfe3ff; border: 1px solid #3a4a63; padding: 5px 12px; border-radius: 999px;
+      font-size: 12.5px; background: #16202e; cursor: pointer; font-family: inherit;
+    }
+    .preset:hover { background: #1f2f47; }
+    #error { margin: 0; font-size: 12.5px; color: #fca5a5; }
+    #error[hidden] { display: none; }
+    .direct { font-size: 12px; color: #9aa3ad; margin: 0; }
+    .direct a { color: #9db8dd; word-break: break-all; }
+    iframe#viewerFrame { flex: 1; width: 100%; min-height: 280px; border: 0; background: #000; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Playground — load any COG by URL</h1>
+    <div class="page-links">
+      <a href="index.html">Demo index</a>
+      <a href="paris.html">Phase 1 · Paris PMTiles</a>
+      <a href="cog.html">Phase 2 · COG streaming</a>
+      <a href="phase3.html">Phase 3 · Web Worker</a>
+      <a href="viewer.html">Viewer (advanced)</a>
+    </div>
+    <p class="intro">
+      Paste a <strong>COG URL</strong> and press <strong>Load</strong> — the shared viewer streams it
+      straight from its origin by HTTP Range (no proxy, no backend), so the host must allow
+      browser reads (<code>Access-Control-Allow-Origin</code>) and answer <code>206</code> Range
+      responses. The Sentinel-2 bucket and same-origin files (<code>cog/…</code>) work out of the
+      box; CORS-less buckets (e.g. the public Copernicus/WorldCover buckets) cannot be read from a
+      browser — host your own CORS-enabled copy instead. Terrain URLs must be numeric DEMs
+      (single band, EPSG:4326). The loaded dataset is mirrored into this page's URL — copy it to
+      share or bookmark a playground session.
+    </p>
+
+    <form id="sandbox" novalidate>
+      <div class="field">
+        <label for="cogUrl">Imagery COG URL</label>
+        <input id="cogUrl" type="text" spellcheck="false"
+               placeholder="https://…/TCI.tif  or  cog/test_imagery.cog.tif" />
+      </div>
+      <div class="field">
+        <label for="cogTerrainUrl">Terrain (DEM) COG URL <span style="color:#7d8aa0">(optional)</span></label>
+        <input id="cogTerrainUrl" type="text" spellcheck="false"
+               placeholder="https://…/DEM.tif  or  cog/test_terrain.cog.tif" />
+      </div>
+
+      <fieldset>
+        <legend>Sentinel-2 style band composition (optional — overrides the single imagery URL when all three are filled)</legend>
+        <div class="field">
+          <label for="cogRedUrl">Red band COG</label>
+          <input id="cogRedUrl" type="text" spellcheck="false" placeholder="https://…/B04.tif" />
+        </div>
+        <div class="field">
+          <label for="cogGreenUrl">Green band COG</label>
+          <input id="cogGreenUrl" type="text" spellcheck="false" placeholder="https://…/B03.tif" />
+        </div>
+        <div class="field">
+          <label for="cogBlueUrl">Blue band COG</label>
+          <input id="cogBlueUrl" type="text" spellcheck="false" placeholder="https://…/B02.tif" />
+        </div>
+        <div class="field">
+          <label for="cogStretch">uint16 stretch ceiling</label>
+          <input id="cogStretch" type="number" min="1" step="1" value="3000" />
+          <span class="hint">Reflectance ×10000 bands: 3000 maps reflectance 0.30 to white (see Phase 2 “bands” preset).</span>
+        </div>
+      </fieldset>
+
+      <div class="field">
+        <label><input id="workerToggle" type="checkbox" /> Decode in a Web Worker (<code>?worker=1</code>)</label>
+        <label><input id="prefetchToggle" type="checkbox" /> Prefetch neighbours (<code>?prefetch=1</code>)</label>
+      </div>
+
+      <div class="field">
+        <button id="loadBtn" type="submit">Load</button>
+        <span style="font-size:12.5px;color:#7d8aa0">Presets:</span>
+        <button class="preset" type="button" data-preset="sentinel-tci">Sentinel-2 TCI</button>
+        <button class="preset" type="button" data-preset="sentinel-bands">Sentinel-2 bands</button>
+        <button class="preset" type="button" data-preset="synthetic">Synthetic pair (local)</button>
+        <button class="preset" type="button" data-preset="terrain-only">Terrain only (local)</button>
+      </div>
+
+      <p id="error" role="alert" hidden></p>
+      <p class="direct">Direct viewer link: <a id="directLink" href="viewer.html">viewer.html</a></p>
+    </form>
+  </header>
+
+  <iframe id="viewerFrame" title="Cesium viewer — playground (custom COG URL)"></iframe>
+
+  <script>
+    const S2 = 'https://sentinel-cogs.s3.us-west-2.amazonaws.com/sentinel-s2-l2a-cogs/31/U/DP/2024/8/S2B_31UDP_20240805_0_L2A';
+    const PRESETS = {
+      'sentinel-tci': { cog: `${S2}/TCI.tif` },
+      'sentinel-bands': {
+        cogRed: `${S2}/B04.tif`, cogGreen: `${S2}/B03.tif`, cogBlue: `${S2}/B02.tif`, cogStretch: '3000',
+      },
+      synthetic: { cog: 'cog/test_imagery.cog.tif', cogTerrain: 'cog/test_terrain.cog.tif' },
+      'terrain-only': { cogTerrain: 'cog/test_terrain_int16_demo.cog.tif' },
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const cogEl = $('cogUrl'), terrainEl = $('cogTerrainUrl');
+    const redEl = $('cogRedUrl'), greenEl = $('cogGreenUrl'), blueEl = $('cogBlueUrl');
+    const stretchEl = $('cogStretch'), workerEl = $('workerToggle'), prefetchEl = $('prefetchToggle');
+    const errorEl = $('error'), frameEl = $('viewerFrame'), directEl = $('directLink');
+
+    function showError(msg) {
+      errorEl.textContent = msg;
+      errorEl.hidden = !msg;
+    }
+
+    /** Collect the viewer parameters from the form (bands win over single imagery). */
+    function collectParams() {
+      const cog = cogEl.value.trim();
+      const cogTerrain = terrainEl.value.trim();
+      const cogRed = redEl.value.trim();
+      const cogGreen = greenEl.value.trim();
+      const cogBlue = blueEl.value.trim();
+      const bands = [cogRed, cogGreen, cogBlue].filter(Boolean);
+      if (bands.length > 0 && bands.length < 3) {
+        return { error: 'Band composition needs all three bands (red, green and blue) — fill all three or clear them.' };
+      }
+      const params = {};
+      if (bands.length === 3) {
+        params.cogRed = cogRed; params.cogGreen = cogGreen; params.cogBlue = cogBlue;
+        const stretch = stretchEl.value.trim();
+        if (stretch) params.cogStretch = stretch;
+      } else if (cog) {
+        params.cog = cog;
+      }
+      if (cogTerrain) params.cogTerrain = cogTerrain;
+      if (workerEl.checked) params.worker = '1';
+      if (prefetchEl.checked) params.prefetch = '1';
+      if (!params.cog && !params.cogRed && !params.cogTerrain) {
+        return { error: 'Nothing to load: paste an imagery COG URL, fill the three band URLs, or give a terrain COG URL.' };
+      }
+      return { params };
+    }
+
+    function load() {
+      const { params, error } = collectParams();
+      if (error) { showError(error); return false; }
+      showError('');
+      const qs = new URLSearchParams(params).toString();
+      const viewerUrl = `viewer.html?${qs}`;
+      directEl.href = viewerUrl;
+      directEl.textContent = viewerUrl;
+      if (frameEl.getAttribute('src') !== viewerUrl) frameEl.src = viewerUrl;
+      // Mirror the dataset into this page's URL so the session is shareable.
+      history.replaceState(null, '', `playground.html?${qs}`);
+      return true;
+    }
+
+    function applyPreset(name) {
+      const preset = PRESETS[name];
+      if (!preset) return;
+      cogEl.value = preset.cog ?? '';
+      terrainEl.value = preset.cogTerrain ?? '';
+      redEl.value = preset.cogRed ?? '';
+      greenEl.value = preset.cogGreen ?? '';
+      blueEl.value = preset.cogBlue ?? '';
+      if (preset.cogStretch) stretchEl.value = preset.cogStretch;
+      load();
+    }
+
+    document.querySelectorAll('[data-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
+    });
+    $('sandbox').addEventListener('submit', (event) => {
+      event.preventDefault();
+      load();
+    });
+
+    // Prefill (and auto-load) from this page's own query string, so a shared
+    // playground link reopens the same dataset.
+    const initial = new URLSearchParams(location.search);
+    cogEl.value = initial.get('cog') ?? '';
+    terrainEl.value = initial.get('cogTerrain') ?? '';
+    redEl.value = initial.get('cogRed') ?? '';
+    greenEl.value = initial.get('cogGreen') ?? '';
+    blueEl.value = initial.get('cogBlue') ?? '';
+    if (initial.get('cogStretch')) stretchEl.value = initial.get('cogStretch');
+    workerEl.checked = initial.get('worker') === '1';
+    prefetchEl.checked = initial.get('prefetch') === '1';
+    if (initial.has('cog') || initial.has('cogTerrain') || initial.has('cogRed')) {
+      load();
+    } else {
+      frameEl.src = 'about:blank';
+    }
+  </script>
+</body>
+</html>

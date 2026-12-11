@@ -84,6 +84,7 @@
     <a href="#phase1">Phase 1 · Paris PMTiles</a>
     <a href="#phase2">Phase 2 · COG streaming</a>
     <a href="#phase3">Phase 3 · Web Worker</a>
+    <a href="#playground">Playground · any COG URL</a>
     <a href="#viewer">Viewer (advanced)</a>
   </nav>
   <h1>cesium-pmtiles demos</h1>
@@ -139,6 +140,22 @@
       </p>
       <div class="open">Open the Phase 3 page →</div>
       <div class="url">/phase3.html</div>
+    </a>
+    <a class="card" id="playground" href="playground.html">
+      <span class="badge">SANDBOX</span>
+      <h2>Playground — load any COG by URL</h2>
+      <p>
+        Paste your own COG URL (imagery and/or a numeric DEM, or a
+        Sentinel-2-style red/green/blue band triplet), optionally enable
+        the Web Worker / prefetch knobs, and hit <strong>Load</strong> — the
+        shared viewer streams it directly from its origin (no proxy), so
+        the URL must be CORS-readable and serve HTTP Range. The dataset is
+        mirrored into the page URL, so playground links are shareable.
+        Preset chips cover the remote Sentinel-2 tile and the offline
+        synthetic fixtures.
+      </p>
+      <div class="open">Open the playground →</div>
+      <div class="url">/playground.html</div>
     </a>
     <a class="card advanced" id="viewer" href="viewer.html">
       <span class="badge advanced">ADVANCED</span>
