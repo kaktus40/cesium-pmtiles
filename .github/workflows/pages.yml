@@ -25,7 +25,10 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - run: npm ci
+      # --legacy-peer-deps like ci.yml: with Node 22's npm, plain `npm ci`
+      # fails ERESOLVE on the @eslint/js ↔ eslint peer range (the Node 24
+      # release workflow resolves it natively).
+      - run: npm ci --legacy-peer-deps
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
