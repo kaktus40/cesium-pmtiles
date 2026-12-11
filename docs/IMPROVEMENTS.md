@@ -27,7 +27,7 @@ Boxes are checked (`- [x]`) as each suggestion is implemented and committed.
 |---|------------|--------|---------|
 | 3.1 | **Improved 3D Tiles 1.1 / 3.2** | - [x] | `decodeQuantizedMesh` fully parses + validates the spec extensions: oct-encoded normals (id 1, incl. float decoding), water mask (id 2), JSON metadata (id 4); unknown ids kept raw, malformed payloads throw. `quantizedMeshAcceptHeader` helper for HTTP negotiation. |
 | 3.2 | **Interactive playground** | - [x] | `playground.html` sandbox: COG URL inputs (imagery, terrain, Sentinel-2-style band triplet + stretch), worker/prefetch toggles, presets, validation; loads into the shared viewer and mirrors the dataset into the page URL for shareable links. |
-| 3.3 | **Built-in A/B benchmarks** | - [ ] | Script `examples/benchmarks/compare.mjs` measuring time-to-first-render + request counts with vs. without an option. |
+| 3.3 | **Built-in A/B benchmarks** | - [x] | `examples/benchmarks/compare.mjs` (`npm run benchmark`): local Range fixture server, scenarios for cold vs in-memory vs persistent cache, sequential vs parallel decode, and request coalescing — with HTTP-request/byte counts, time-to-first-tile, checksum equality, and invariant assertions (non-zero exit on regression). |
 
 ## 4. Quality / CI
 

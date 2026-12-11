@@ -445,6 +445,10 @@ Why tabs instead of links? Anything the viewer can switch live must not be a nav
 
 The rule when adding examples: PMTiles datasets/modes go on `paris.html`, main-thread COG datasets go on `cog.html`, worker variants go on `phase3.html` (as a tab, with the subtlety written into its `points`), user-supplied COG URLs go through `playground.html` (never bake a new remote URL into the preset pages without checking its CORS/Range behaviour first), and `index.html` only gains content if a *phase-level* concept is added. GitHub Pages (`.github/workflows/pages.yml`) publishes the same pages side by side (explicit `cp` list — new host pages must be added there, and to `serve-demo.mjs`'s page allowlist).
 
+### 6.8c A/B benchmarks (IMPROVEMENTS 3.3)
+
+`examples/benchmarks/compare.mjs` (`npm run benchmark`, or `--json` for machine-readable output) is the runnable with-vs-without comparison for the performance options: it spins up a localhost Range server over `examples/COG/test_imagery.cog.tif` (with request/byte counters and an `ETag` header), then runs core-level scenarios — (A) cold metadata + first tile with no caches (the time-to-first-tile proxy for browser time-to-first-render), (B) `CogTileSampleCache` cold vs warm revisit, (C) `CogIdbCache` first session vs a simulated reload (new instances over the same store; real IndexedDB via the `fake-indexeddb` devDependency when installed, memory store otherwise — identical request counts), (D) 8 distinct tiles sequential vs `Promise.all`, and (E) the same tile ×4 sequential vs concurrent, which exercises `RangeFetcher`'s in-flight coalescing. Assertions (exit 1 on failure): warm/persisted revisits make **zero** HTTP requests, concurrent duplicates coalesce strictly below sequential repeats, and decoded samples are checksum-identical across modes. Typical localhost output: cold = 2 requests / 60 KB; warm = 0; coalesced duplicates = 1 request instead of 4. Timings on loopback are indicative only — the request/byte counts are the portable signal.
+
 ### 6.9 Testing with the included files
 
 Six synthetic COGs (same San Francisco extent, so imagery drapes on terrain) live in `examples/COG/`:

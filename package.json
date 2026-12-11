@@ -69,6 +69,7 @@
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "validate:browser": "node examples/browser-validation.mjs",
+    "benchmark": "node examples/benchmarks/compare.mjs",
     "prepublishOnly": "npm run typecheck && npm test && npm run lint && npm run build"
   },
   "peerDependencies": {
