@@ -1,7 +1,13 @@
 import js from '@eslint/js';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
-import eslintPluginVitest from 'eslint-plugin-vitest';
+// Official Vitest ESLint plugin (namespace `vitest/`). Replaces the
+// unmaintained `eslint-plugin-vitest`, whose last release caps its
+// peer range at eslint ^8||^9 and so blocks the eslint 10 upgrade.
+// Pinned to ~1.5.x: @vitest/eslint-plugin >= 1.6 requires
+// typescript >= 6 as a peer, while this repo stays on typescript 5.x;
+// 1.5.x accepts eslint >= 8.57 (incl. 10) and typescript >= 5.
+import eslintPluginVitest from '@vitest/eslint-plugin';
 import prettier from 'eslint-config-prettier';
 
 export default tseslint.config(
