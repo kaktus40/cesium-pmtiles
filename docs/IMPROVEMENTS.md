@@ -34,7 +34,7 @@ Boxes are checked (`- [x]`) as each suggestion is implemented and committed.
 | # | Suggestion | Status | Details |
 |---|------------|--------|---------|
 | 4.1 | **GitHub Actions CI** | - [x] | Workflow `.github/workflows/ci.yml`: `typecheck`, `test`, `build`, `validate:browser` on `ubuntu-latest` with Chromium. |
-| 4.2 | **Test coverage** | - [ ] | Add `vitest --coverage`, target ≥ 80% on `src/core/`. |
+| 4.2 | **Test coverage** | - [x] | `npm run test:coverage` (v8, `src/core/**`): measured 82.9 % lines/statements, 86.8 % functions, 73.5 % branches; thresholds in `vitest.config.ts` (80/80/80/70) enforced in CI. Provider aligned to vitest 2.x, `c8` removed. |
 | 4.3 | **Fixture generation in CI** | - [x] | Generator exposes module-level `JOB_SPECS` + a GDAL-free `--check` mode; CI runs `--check` before tests and, if a fixture is missing, installs GDAL via apt, regenerates, and re-checks. |
 
 ## 5. To discard (do not waste time)

@@ -51,6 +51,11 @@ jobs:
       - name: Unit tests
         run: npm test
 
+      # IMPROVEMENTS 4.2: src/core coverage floors live in vitest.config.ts
+      # (lines/functions/statements >= 80%, branches >= 70%).
+      - name: Coverage (src/core)
+        run: npm run test:coverage
+
       - name: Build library
         run: npm run build
 
