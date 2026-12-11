@@ -5,8 +5,24 @@
  * object and it fetches/decodes the exact tile through
  * `ShardedPMTilesSource`, so no SW registration or `pmtiles://` URL
  * rewriting is involved. Handles XYZ vs TMS request Y conventions.
+ *
+ * Performance invariants:
+ *   - Raw tile bytes are cached by the archive (`tileCacheSize`), and
+ *     this provider additionally caches the *decoded* `ImageBitmap` per
+ *     tile (`tileCacheMaxEntries`, default 96): the archive cache alone
+ *     still left Cesium re-decoding WebP/JPEG on every revisit after
+ *     Cesium evicted its own texture cache. Cache values are promises
+ *     (concurrent requests coalesce, failures/absences evict), hits
+ *     refresh LRU recency, and evicted/disposed bitmaps are `close()`d.
+ *     The same bitmap object may be handed to Cesium more than once;
+ *     Cesium uploads it to a texture per use, which is safe.
+ *   - Optional neighbour prefetch (`prefetchNeighbors`, default off):
+ *     serving a tile also decodes its four same-level neighbours into
+ *     the caches above, so axis-aligned pans hit warm entries. Off by
+ *     default because speculative decodes cost bandwidth on misses.
  */
-import { ShardedPMTilesSource, YScheme } from '../core';
+import { PromiseLruCache, ShardedPMTilesSource, YScheme } from '../core';
+import { neighborTileCoords, scheduleTilePrefetch, tileGridBounds } from './tile-prefetch';
 
 /**
  * Options for the direct (Mode B) PMTiles imagery provider.
@@ -29,6 +45,20 @@ export interface PMTilesImageryProviderOptions {
   maximumLevel?: number;
   rectangle?: any;
   credit?: string;
+  /**
+   * Maximum decoded `ImageBitmap`s kept in the tile cache (default: 96;
+   * `0` disables). Keyed by requested `(level, x, y)`. Each entry is a
+   * 256×256 bitmap (~256 KiB decoded), so 96 entries bound ~24 MiB.
+   * Evicted bitmaps are closed to release their decoded buffers.
+   */
+  tileCacheMaxEntries?: number;
+  /**
+   * Prefetch the four same-level neighbour tiles after every served
+   * tile (default: `false`). Trades up to 4 speculative decodes per
+   * tile for pan latency; enable only when bandwidth is plentiful or
+   * tiles are known to be re-read (e.g. local/shared datasets).
+   */
+  prefetchNeighbors?: boolean;
 }
 
 /**
@@ -50,6 +80,13 @@ export class PMTilesImageryProvider {
 
   private readonly requestYScheme: YScheme;
   private emptyTilePromise?: Promise<ImageBitmap>;
+  private readonly prefetchNeighbors: boolean;
+  /**
+   * Decoded bitmaps by `${level}/${x}/${y}` request coordinates.
+   * Absences (`undefined`) and failures self-evict; evicted bitmaps are
+   * `close()`d via the cache's `onEvict` hook.
+   */
+  private readonly bitmapCache: PromiseLruCache<ImageBitmap | undefined>;
 
   constructor(options: PMTilesImageryProviderOptions) {
     const Cesium = options.cesium;
@@ -63,6 +100,17 @@ export class PMTilesImageryProvider {
     this.credit = options.credit ? new Cesium.Credit(options.credit) : undefined;
     this.errorEvent = new Cesium.Event();
     this.requestYScheme = options.requestYScheme ?? 'xyz';
+    this.bitmapCache = new PromiseLruCache<ImageBitmap | undefined>(
+      Math.max(0, options.tileCacheMaxEntries ?? 96),
+      {
+        isCacheable: (bitmap) => bitmap !== undefined,
+        // Release the decoded buffer once settled; Cesium uploads a
+        // bitmap promptly after `requestImage` resolves, so by the
+        // time a later tile evicts this entry the upload is done.
+        onEvict: (bitmap) => PMTilesImageryProvider.closeBitmap(bitmap),
+      },
+    );
+    this.prefetchNeighbors = options.prefetchNeighbors ?? false;
 
     this.readyPromise = this.source.init().then(() => true);
   }
@@ -71,24 +119,72 @@ export class PMTilesImageryProvider {
     return [];
   }
 
+  /** Close a decoded bitmap when it exposes the standard `close()` release. */
+  private static closeBitmap(bitmap: ImageBitmap | undefined): void {
+    try {
+      (bitmap as ImageBitmap | undefined)?.close?.();
+    } catch {
+      // Already closed / foreign bitmap: releasing is best-effort.
+    }
+  }
+
+  /**
+   * Fetch + decode one tile through the decoded-bitmap cache.
+   * Returns `undefined` when the archive has no such tile.
+   */
+  private loadDecodedTile(
+    x: number,
+    y: number,
+    level: number,
+  ): Promise<ImageBitmap | undefined> {
+    const key = `${level}/${x}/${y}`;
+    return this.bitmapCache.getOrLoad(
+      key,
+      async (): Promise<ImageBitmap | undefined> => {
+        const tile = await this.source.getTile(level, x, y, this.requestYScheme);
+        if (!tile) return undefined;
+        const mime =
+          tile.tileType === 4
+            ? 'image/webp'
+            : tile.tileType === 3
+              ? 'image/jpeg'
+              : 'image/png';
+        const blob = new Blob([tile.data], { type: mime });
+        return createImageBitmap(blob);
+      },
+    );
+  }
+
+  /** Warm the four same-level neighbours of a served tile (opt-in). */
+  private scheduleNeighborPrefetch(x: number, y: number, level: number): void {
+    if (!this.prefetchNeighbors) return;
+    if (level < this.minimumLevel || level > this.maximumLevel) return;
+    const bounds = tileGridBounds(this.tilingScheme, level, 'web-mercator');
+    const coords = neighborTileCoords(x, y, level, bounds);
+    scheduleTilePrefetch(coords, (px, py, plevel) => this.loadDecodedTile(px, py, plevel));
+  }
+
   async requestImage(x: number, y: number, level: number): Promise<ImageBitmap | undefined> {
-    const tile = await this.source.getTile(level, x, y, this.requestYScheme);
-    if (!tile) {
+    const bitmap = await this.loadDecodedTile(x, y, level);
+    if (!bitmap) {
       if (typeof ImageData !== 'undefined' && typeof createImageBitmap === 'function') {
         this.emptyTilePromise ??= createImageBitmap(new ImageData(1, 1));
         return this.emptyTilePromise;
       }
       return undefined;
     }
+    this.scheduleNeighborPrefetch(x, y, level);
+    return bitmap;
+  }
 
-    const mime =
-      tile.tileType === 4
-        ? 'image/webp'
-        : tile.tileType === 3
-          ? 'image/jpeg'
-          : 'image/png';
-
-    const blob = new Blob([tile.data], { type: mime });
-    return createImageBitmap(blob);
+  /**
+   * Drop the decoded-bitmap cache, closing every settled bitmap.
+   * Pending decodes close as they settle. The provider should not be
+   * used afterwards (Cesium holds no reference to it once removed).
+   */
+  dispose(): void {
+    // `clear()` notifies `onEvict`, closing every bitmap as it settles.
+    this.bitmapCache.clear();
+    this.emptyTilePromise = undefined;
   }
 }

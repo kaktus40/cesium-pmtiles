@@ -17,6 +17,7 @@
  * before handing them to code that may detach/mutate buffers.
  */
 import { decompressGzip, isGzipBytes } from './gzip';
+import { PromiseLruCache } from './promise-lru-cache';
 import { DecompressFn, SqliteRangeAdapter } from './types';
 
 /**
@@ -73,19 +74,19 @@ function toUint8Array(value: unknown): Uint8Array {
 export class SubtilesetResolver {
   private readonly fetchImpl: typeof fetch;
   private readonly strategyOrder: Array<'sqlite' | 'static'>;
-  private readonly cacheSize: number;
   /**
-   * External (sqlite/static) resolutions cached as promises, keyed by
-   * normalized subtileset URI. Promises coalesce concurrent duplicates;
-   * rejections self-evict; resolved `null` (absent in every source) is
-   * cached too. Trimmed true-LRU style (hits refresh recency).
+   * External (sqlite/static) resolutions keyed by normalized subtileset
+   * URI. Resolved `null` (absent in every source) stays cached — the
+   * default `PromiseLruCache` policy; only rejections self-evict.
    */
-  private readonly cache = new Map<string, Promise<SubtilesetResolution | null>>();
+  private readonly cache: PromiseLruCache<SubtilesetResolution | null>;
 
   constructor(private readonly options: SubtilesetResolverOptions = {}) {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.strategyOrder = options.strategyOrder ?? ['sqlite', 'static'];
-    this.cacheSize = Math.max(0, options.cacheSize ?? 128);
+    this.cache = new PromiseLruCache<SubtilesetResolution | null>(
+      Math.max(0, options.cacheSize ?? 128),
+    );
   }
 
   /** Drop every cached resolution (call after the underlying sqlite/static metadata changed). */
@@ -108,30 +109,10 @@ export class SubtilesetResolver {
     }
 
     // 2. Configured external strategies (SQLite Range and/or static
-    // sub/*.json), through the promise LRU cache so Cesium tileset
-    // reloads and concurrent duplicates cost one resolution total.
-    if (this.cacheSize <= 0) {
-      return this.resolveExternal(cleanUri);
-    }
-    const cached = this.cache.get(cleanUri);
-    if (cached) {
-      // Refresh recency (true LRU): re-insert at the Map tail.
-      this.cache.delete(cleanUri);
-      this.cache.set(cleanUri, cached);
-      return cached;
-    }
-    const promise = this.resolveExternal(cleanUri);
-    this.cache.set(cleanUri, promise);
-    // Never replay failures: evict this entry if the resolution rejects.
-    promise.catch(() => {
-      if (this.cache.get(cleanUri) === promise) this.cache.delete(cleanUri);
-    });
-    while (this.cache.size > this.cacheSize) {
-      const oldest = this.cache.keys().next().value;
-      if (oldest === undefined || oldest === cleanUri) break;
-      this.cache.delete(oldest);
-    }
-    return promise;
+    // sub/*.json), through the promise LRU so Cesium tileset reloads
+    // and concurrent duplicates cost one resolution total. A
+    // `cacheSize` of 0 disables caching inside the LRU itself.
+    return this.cache.getOrLoad(cleanUri, () => this.resolveExternal(cleanUri));
   }
 
   /** Uncached external lookup: SQLite Range and/or static `sub/*.json`, in configured order. */

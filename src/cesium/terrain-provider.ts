@@ -11,28 +11,22 @@
  * it, and a hit then skips the Range fetch + gunzip + mesh decode
  * entirely. The decompressed bytes are handed to the decoder without
  * copying when they already span a standalone buffer.
+ *
+ * Optional neighbour prefetch (`prefetchNeighbors`, default off)
+ * decodes the four same-level neighbours of every served tile into
+ * that cache (availability-filtered), trading speculative decodes for
+ * pan latency.
  */
-import { decompressGzip, isGzipBytes, ShardedPMTilesSource, YScheme } from '../core';
+import {
+  PromiseLruCache,
+  decompressGzip,
+  isGzipBytes,
+  ShardedPMTilesSource,
+  YScheme,
+  toStandaloneArrayBuffer,
+} from '../core';
 import { DecodedQuantizedMesh, decodeQuantizedMesh } from './quantized-mesh';
-
-/**
- * Return `bytes` as an `ArrayBuffer` without copying when it already
- * spans its whole standalone buffer (the usual case after
- * `decompressGzip`); copy only for partial views.
- */
-function toStandaloneArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  if (
-    bytes.byteOffset === 0 &&
-    bytes.buffer.byteLength === bytes.byteLength &&
-    bytes.buffer instanceof ArrayBuffer
-  ) {
-    return bytes.buffer;
-  }
-  return bytes.buffer.slice(
-    bytes.byteOffset,
-    bytes.byteOffset + bytes.byteLength,
-  ) as ArrayBuffer;
-}
+import { neighborTileCoords, scheduleTilePrefetch, tileGridBounds } from './tile-prefetch';
 
 /**
  * Options for the direct (Mode B) quantized-mesh terrain provider.
@@ -53,6 +47,12 @@ export interface PMTilesTerrainProviderOptions {
    * `0` disables). Keyed by requested `(level, x, y)`.
    */
   tileCacheMaxEntries?: number;
+  /**
+   * Prefetch the four same-level neighbour tiles after every served
+   * tile (default: `false`), limited to tiles the availability ranges
+   * (or, without ranges, the pyramid bounds) allow.
+   */
+  prefetchNeighbors?: boolean;
 }
 
 /**
@@ -71,13 +71,12 @@ export class PMTilesTerrainProvider {
 
   private readonly Cesium: any;
   private readonly requestYScheme: YScheme;
-  private readonly tileCacheMaxEntries: number;
+  private readonly prefetchNeighbors: boolean;
   /**
-   * LRU of decoded meshes by `${level}/${x}/${y}` request coordinates.
-   * Promises coalesce concurrent duplicate requests; failures evict
-   * themselves so a later request retries.
+   * Decoded meshes by `${level}/${x}/${y}` request coordinates.
+   * Absences (`null`) and failures self-evict, so later requests retry.
    */
-  private readonly meshCache = new Map<string, Promise<DecodedQuantizedMesh | null>>();
+  private readonly meshCache: PromiseLruCache<DecodedQuantizedMesh | null>;
   private layerJson: Record<string, any> = {};
 
   constructor(options: PMTilesTerrainProviderOptions) {
@@ -90,7 +89,11 @@ export class PMTilesTerrainProvider {
     this.hasWaterMask = options.requestWaterMask ?? false;
     this.hasVertexNormals = options.requestVertexNormals ?? false;
     this.requestYScheme = options.requestYScheme ?? 'tms';
-    this.tileCacheMaxEntries = Math.max(0, options.tileCacheMaxEntries ?? 96);
+    this.meshCache = new PromiseLruCache<DecodedQuantizedMesh | null>(
+      Math.max(0, options.tileCacheMaxEntries ?? 96),
+      { isCacheable: (mesh) => mesh !== null },
+    );
+    this.prefetchNeighbors = options.prefetchNeighbors ?? false;
     this.availability = new Cesium.TileAvailability(this.tilingScheme, 22);
 
     this.readyPromise = this.initialize();
@@ -148,16 +151,7 @@ export class PMTilesTerrainProvider {
     level: number,
   ): Promise<DecodedQuantizedMesh | null> {
     const key = `${level}/${x}/${y}`;
-    if (this.tileCacheMaxEntries > 0) {
-      const cached = this.meshCache.get(key);
-      if (cached) {
-        // Refresh recency (true LRU): re-insert at the Map tail.
-        this.meshCache.delete(key);
-        this.meshCache.set(key, cached);
-        return cached;
-      }
-    }
-    const promise = (async (): Promise<DecodedQuantizedMesh | null> => {
+    return this.meshCache.getOrLoad(key, async (): Promise<DecodedQuantizedMesh | null> => {
       const tile = await this.source.getTile(level, x, y, this.requestYScheme);
       if (!tile) return null;
       let bytes: Uint8Array = new Uint8Array(tile.data);
@@ -165,25 +159,17 @@ export class PMTilesTerrainProvider {
         bytes = await decompressGzip(bytes, this.source.config.decompressGzip);
       }
       return decodeQuantizedMesh(toStandaloneArrayBuffer(bytes));
-    })();
-    if (this.tileCacheMaxEntries > 0) {
-      // Evict on failure or absence so later requests retry, not replay.
-      promise.then(
-        (mesh) => {
-          if (mesh === null && this.meshCache.get(key) === promise) this.meshCache.delete(key);
-        },
-        () => {
-          if (this.meshCache.get(key) === promise) this.meshCache.delete(key);
-        },
-      );
-      this.meshCache.set(key, promise);
-      while (this.meshCache.size > this.tileCacheMaxEntries) {
-        const oldest = this.meshCache.keys().next().value;
-        if (oldest === undefined || oldest === key) break;
-        this.meshCache.delete(oldest);
-      }
-    }
-    return promise;
+    });
+  }
+
+  /** Warm same-level neighbours (opt-in) through the decoded-mesh cache. */
+  private scheduleNeighborPrefetch(x: number, y: number, level: number): void {
+    if (!this.prefetchNeighbors) return;
+    const bounds = tileGridBounds(this.tilingScheme, level, 'geographic');
+    const coords = neighborTileCoords(x, y, level, bounds).filter((c) =>
+      this.getTileDataAvailable(c.x, c.y, c.level),
+    );
+    scheduleTilePrefetch(coords, (px, py, plevel) => this.decodeTileGeometry(px, py, plevel));
   }
 
   async requestTileGeometry(x: number, y: number, level: number): Promise<any> {
@@ -191,6 +177,7 @@ export class PMTilesTerrainProvider {
     if (!mesh) {
       return undefined;
     }
+    this.scheduleNeighborPrefetch(x, y, level);
 
     return new this.Cesium.QuantizedMeshTerrainData({
       quantizedVertices: mesh.quantizedVertices,

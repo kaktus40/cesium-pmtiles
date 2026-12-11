@@ -15,6 +15,7 @@
  */
 import { PMTilesArchive } from './archive';
 import { flipY, zxyToTileId } from './hilbert';
+import { PromiseLruCache } from './promise-lru-cache';
 import { RangeFetcher } from './range-fetcher';
 import { SubtilesetResolution, SubtilesetResolver } from './subtileset-resolver';
 import {
@@ -67,15 +68,15 @@ export class ShardedPMTilesSource {
   private readonly yScheme: YScheme;
   /**
    * Externally fetched metadata resources (`tileset.json` via
-   * `manifest.tileset_json`, or static `meta_dir` files), cached as
-   * promises keyed by absolute URL. Cesium re-requests `tileset.json`
-   * on every tileset (re)load — notably through the Service Worker —
-   * and without this cache each request repeats the HTTP fetch. Only
-   * texts are cached (success or `null` for non-OK); the caller parses
-   * per branch as before. Rejections self-evict. Cleared by
-   * `invalidate()`.
+   * `manifest.tileset_json`, or static `meta_dir` files), keyed by
+   * absolute URL in a bounded promise LRU (64 entries — previously
+   * unbounded). Cesium re-requests `tileset.json` on every tileset
+   * (re)load — notably through the Service Worker — and without this
+   * cache each request repeats the HTTP fetch. Only texts are cached
+   * (success or `null` for non-OK); the caller parses per branch as
+   * before. Rejections self-evict. Cleared by `invalidate()`.
    */
-  private readonly metadataResourceCache = new Map<string, Promise<string | null>>();
+  private readonly metadataResourceCache = new PromiseLruCache<string | null>(64);
 
   private manifest: ShardsManifest | null = null;
   private archives: PMTilesArchive[] = [];
@@ -171,17 +172,10 @@ export class ShardedPMTilesSource {
    * appear/disappear during a session; `invalidate()` clears it).
    */
   private fetchMetadataTextCached(url: string): Promise<string | null> {
-    const cached = this.metadataResourceCache.get(url);
-    if (cached) return cached;
-    const promise = (async () => {
+    return this.metadataResourceCache.getOrLoad(url, async () => {
       const res = await this.fetchImpl(url);
       return res.ok ? await res.text() : null;
-    })();
-    this.metadataResourceCache.set(url, promise);
-    promise.catch(() => {
-      if (this.metadataResourceCache.get(url) === promise) this.metadataResourceCache.delete(url);
     });
-    return promise;
   }
 
   /**

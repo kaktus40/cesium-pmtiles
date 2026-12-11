@@ -22,6 +22,7 @@
  *     evicted so failures are never replayed from cache.
  */
 import { decompressBlock, isGzipBytes } from './gzip';
+import { PromiseLruCache } from './promise-lru-cache';
 import { PreconditionFailedError, RangeFetcher } from './range-fetcher';
 import {
   Compression,
@@ -172,43 +173,6 @@ export function findDirEntry(entries: DirEntry[], tileId: bigint): DirEntry | nu
   return hi >= 0 ? entries[hi]! : null;
 }
 
-class LruCache<K, V> {
-  private readonly map = new Map<K, V>();
-
-  constructor(private readonly maxSize: number) {}
-
-  get(key: K): V | undefined {
-    const val = this.map.get(key);
-    if (val !== undefined) {
-      this.map.delete(key);
-      this.map.set(key, val);
-    }
-    return val;
-  }
-
-  set(key: K, value: V): void {
-    if (this.maxSize <= 0) return;
-    if (this.map.has(key)) {
-      this.map.delete(key);
-    } else if (this.map.size >= this.maxSize) {
-      const oldestKey = this.map.keys().next().value;
-      if (oldestKey !== undefined) {
-        this.map.delete(oldestKey);
-      }
-    }
-    this.map.set(key, value);
-  }
-
-  clear(): void {
-    this.map.clear();
-  }
-
-  /** Remove `key` if present (used to evict failed/absent promise entries). */
-  delete(key: K): void {
-    this.map.delete(key);
-  }
-}
-
 /**
  * Options for `PMTilesArchive`: an optional shared `RangeFetcher`,
  * `leafCacheSize` (decoded leaf directories kept in memory, default 256),
@@ -233,9 +197,9 @@ export class PMTilesArchive {
    * the same uncached leaf coalesce onto one Range fetch + decode.
    * Values resolve to `null` only when the leaf range cannot be read.
    */
-  private readonly leafCache: LruCache<string, Promise<DirEntry[] | null>>;
+  private readonly leafCache: PromiseLruCache<DirEntry[] | null>;
   /** Raw tile payloads cached as promises (`tileCacheSize` entries max). */
-  private readonly tileCache: LruCache<string, Promise<TileResponse | null>>;
+  private readonly tileCache: PromiseLruCache<TileResponse | null>;
   private readonly tileCacheSize: number;
   private readonly decompressFallback?: DecompressFn;
 
@@ -257,9 +221,15 @@ export class PMTilesArchive {
     options: PMTilesArchiveOptions = {},
   ) {
     this.fetcher = options.fetcher ?? new RangeFetcher();
-    this.leafCache = new LruCache(options.leafCacheSize ?? DEFAULT_LEAF_CACHE_SIZE);
+    // Absence (`null`) is never cached: an unreadable leaf / missing
+    // tile must be retried by the next request, not replayed.
+    const notAbsent = { isCacheable: (value: unknown) => value !== null };
+    this.leafCache = new PromiseLruCache<DirEntry[] | null>(
+      options.leafCacheSize ?? DEFAULT_LEAF_CACHE_SIZE,
+      notAbsent,
+    );
     this.tileCacheSize = Math.max(0, options.tileCacheSize ?? DEFAULT_TILE_CACHE_SIZE);
-    this.tileCache = new LruCache(this.tileCacheSize);
+    this.tileCache = new PromiseLruCache<TileResponse | null>(this.tileCacheSize, notAbsent);
     this.decompressFallback = options.decompressGzip;
   }
 
@@ -352,21 +322,8 @@ export class PMTilesArchive {
         return this.resolveTile(tileId);
       }
       const key = tileId.toString();
-      const cached = this.tileCache.get(key);
-      if (cached) return cached;
-      const promise = this.resolveTile(tileId);
-      this.tileCache.set(key, promise);
-      // Never replay failures or absences from cache: evict this entry
-      // when the fetch rejects or resolves to "no such tile".
-      promise.then(
-        (res) => {
-          if (res === null && this.tileCache.get(key) === promise) this.tileCache.delete(key);
-        },
-        () => {
-          if (this.tileCache.get(key) === promise) this.tileCache.delete(key);
-        },
-      );
-      return promise;
+      // The cache evicts absences (`null`) and failures itself.
+      return this.tileCache.getOrLoad(key, () => this.resolveTile(tileId));
     });
   }
 
@@ -414,12 +371,14 @@ export class PMTilesArchive {
       const leafEnd = leafStart + BigInt(entry.length) - 1n;
       const leafKey = `${leafStart.toString()}-${entry.length}`;
 
+      // `get` distinguishes hits for stats; `getOrLoad` runs the fetch
+      // and self-evicts unreadable (`null`) / failed leaves.
       let leafPromise = this.leafCache.get(leafKey);
       if (leafPromise) {
         this.stats.leafCacheHits++;
       } else {
         this.stats.leafCacheMisses++;
-        leafPromise = (async (): Promise<DirEntry[] | null> => {
+        leafPromise = this.leafCache.getOrLoad(leafKey, async (): Promise<DirEntry[] | null> => {
           const leafRes = await this.trackedFetchRange(leafStart, leafEnd, header.etag);
           if (!leafRes) {
             return null;
@@ -430,19 +389,7 @@ export class PMTilesArchive {
             this.decompressFallback,
           );
           return deserializeDirectory(decompressed);
-        })();
-        this.leafCache.set(leafKey, leafPromise);
-        // Evict failed/unreadable leaves so later requests retry.
-        leafPromise.then(
-          (res) => {
-            if (res === null && this.leafCache.get(leafKey) === leafPromise) {
-              this.leafCache.delete(leafKey);
-            }
-          },
-          () => {
-            if (this.leafCache.get(leafKey) === leafPromise) this.leafCache.delete(leafKey);
-          },
-        );
+        });
       }
 
       const leafEntries = await leafPromise;

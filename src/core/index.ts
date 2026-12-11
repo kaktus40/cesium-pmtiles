@@ -8,6 +8,8 @@
  * Worker router.
  */
 export * from './types';
+export * from './array-buffer';
+export * from './promise-lru-cache';
 export * from './varint';
 export * from './hilbert';
 export * from './gzip';
@@ -24,5 +26,7 @@ export * from './cog-samples';
 export * from './cog-projection';
 export * from './cog-geo';
 export * from './cog-resample';
+export * from './cog-rasterize';
 export * from './cog-decoder';
 export * from './cog-worker';
+export * from './cog-worker-pool';

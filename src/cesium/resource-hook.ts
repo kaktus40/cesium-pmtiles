@@ -15,7 +15,14 @@
  * may transfer/detach the `ArrayBuffer` they receive (e.g. Draco decode
  * workers), so the cached/shared bytes must never be handed out directly.
  */
-import { decompressGzip, isGzipBytes, ShardedPMTilesSource, YScheme } from '../core';
+import {
+  PromiseLruCache,
+  decompressGzip,
+  isGzipBytes,
+  ShardedPMTilesSource,
+  YScheme,
+  toStandaloneArrayBuffer,
+} from '../core';
 
 /**
  * One `pmtiles://` registry entry: the dataset source plus the Y-axis
@@ -37,53 +44,7 @@ const TILE_REGEX = /^(\d+)\/(\d+)\/(\d+)\.(terrain|webp|png|jpe?g|glb|pbf|mvt)$/
 /** Maximum decompressed tile bodies cached per hook installation. */
 const DECOMPRESSED_CACHE_SIZE = 128;
 
-/**
- * Return `bytes` as an `ArrayBuffer` without copying when it already
- * spans its whole standalone buffer (the usual case after
- * `decompressGzip`); copy only for partial views.
- */
-function toStandaloneArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  if (
-    bytes.byteOffset === 0 &&
-    bytes.buffer.byteLength === bytes.byteLength &&
-    bytes.buffer instanceof ArrayBuffer
-  ) {
-    return bytes.buffer;
-  }
-  return bytes.buffer.slice(
-    bytes.byteOffset,
-    bytes.byteOffset + bytes.byteLength,
-  ) as ArrayBuffer;
-}
 
-/**
- * Run `produce()` (one gzip decompression) through a promise LRU cache:
- * concurrent duplicates coalesce, hits refresh recency, failures
- * self-evict so the next request retries.
- */
-function decompressCached(
-  cache: Map<string, Promise<ArrayBuffer>>,
-  key: string,
-  produce: () => Promise<ArrayBuffer>,
-): Promise<ArrayBuffer> {
-  const cached = cache.get(key);
-  if (cached) {
-    cache.delete(key);
-    cache.set(key, cached);
-    return cached;
-  }
-  const promise = produce();
-  cache.set(key, promise);
-  promise.catch(() => {
-    if (cache.get(key) === promise) cache.delete(key);
-  });
-  while (cache.size > DECOMPRESSED_CACHE_SIZE) {
-    const oldest = cache.keys().next().value;
-    if (oldest === undefined || oldest === key) break;
-    cache.delete(oldest);
-  }
-  return promise;
-}
 
 function parsePMTilesUrl(url: string): { alias: string; path: string } | null {
   if (!url.startsWith('pmtiles://')) return null;
@@ -113,7 +74,7 @@ export function installPMTilesResourceHook(
   const proto = cesiumResource.prototype;
   const originalFetch = proto.fetch;
   /** Decompressed tile bodies for this installation, keyed `${alias}:${path}`. */
-  const decompressedCache = new Map<string, Promise<ArrayBuffer>>();
+  const decompressedCache = new PromiseLruCache<ArrayBuffer>(DECOMPRESSED_CACHE_SIZE);
 
   proto.fetch = function patchedFetch(this: { url: string }, options?: unknown) {
     const parsed = parsePMTilesUrl(this.url);
@@ -144,7 +105,7 @@ async function resolveResource(
   resourcePath: string,
   requestYScheme?: YScheme,
   options?: unknown,
-  decompressedCache?: Map<string, Promise<ArrayBuffer>>,
+  decompressedCache?: PromiseLruCache<ArrayBuffer>,
 ): Promise<unknown> {
   const responseType = (options as { responseType?: string } | undefined)?.responseType;
 
@@ -164,8 +125,7 @@ async function resolveResource(
     let bytes: Uint8Array = new Uint8Array(tile.data);
     if ((ext === 'terrain' || ext === 'glb') && (tile.isGzipped || isGzipBytes(bytes))) {
       if (decompressedCache) {
-        const decompressed = await decompressCached(
-          decompressedCache,
+        const decompressed = await decompressedCache.getOrLoad(
           `${alias}:${resourcePath}`,
           async () =>
             toStandaloneArrayBuffer(
