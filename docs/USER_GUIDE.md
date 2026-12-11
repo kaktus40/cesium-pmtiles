@@ -229,6 +229,37 @@ await fetcher.fetchRange(url, startByte, endByte);
 - It complements, does not replace, `RangeFetcher`'s built-in concurrency cap (`maxConcurrency`, default 6).
 - Works inside Web Workers identically (same hint, same scheduler effect).
 
+---
+
+### Recipe: pan-direction prediction — prefetch where the user is heading {#recipe-pan-direction}
+
+Neighbour prefetch normally warms all four neighbours equally, but when the
+user pans east the west neighbour is almost certainly wasted bandwidth.
+All four providers (`CogImageryProvider`, `CogTerrainProvider`, PMTiles
+imagery/terrain providers) now track the pan direction from the tiles Cesium
+actually requests and order the prefetch along it — no configuration needed
+beyond `prefetchNeighbors: true`:
+
+```ts
+const imagery = new CogImageryProvider({
+  url: './data/ortho.cog.tif', cesium: Cesium, rangeFetcher: fetcher,
+  prefetchNeighbors: true, // now directional: predicted tiles warm first
+});
+```
+
+**How it works:** each genuinely served tile updates a smoothed velocity
+(`PanDirectionTracker`). When the dominant movement reaches half a tile per
+served tile, the neighbour set is reordered — the tile one step ahead first,
+then the tile two steps ahead (the likely next viewport centre), then the
+rest. Zoom changes reset the tracker; at world edges the plain neighbour set
+is used unchanged.
+
+**How to verify it works:** pan steadily east with DevTools → Network open
+(filter `206`). The tiles east of the viewport should be requested before the
+west neighbour. Combined with the Priority hints above, this gives predicted
+tiles both a head start in the queue and (when loaders tag them) browser
+scheduling priority.
+
 **Make your own COGs with GDAL:**
 
 ```bash

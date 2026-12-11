@@ -26,7 +26,12 @@ import {
   toStandaloneArrayBuffer,
 } from '../core';
 import { DecodedQuantizedMesh, decodeQuantizedMesh } from './quantized-mesh';
-import { neighborTileCoords, scheduleTilePrefetch, tileGridBounds } from './tile-prefetch';
+import {
+  PanDirectionTracker,
+  directionalNeighborCoords,
+  scheduleTilePrefetch,
+  tileGridBounds,
+} from './tile-prefetch';
 
 /**
  * Options for the direct (Mode B) quantized-mesh terrain provider.
@@ -72,6 +77,8 @@ export class PMTilesTerrainProvider {
   private readonly Cesium: any;
   private readonly requestYScheme: YScheme;
   private readonly prefetchNeighbors: boolean;
+  /** Pan-direction tracker: favours prefetch along the movement direction. */
+  private readonly panTracker = new PanDirectionTracker();
   /**
    * Decoded meshes by `${level}/${x}/${y}` request coordinates.
    * Absences (`null`) and failures self-evict, so later requests retry.
@@ -165,8 +172,15 @@ export class PMTilesTerrainProvider {
   /** Warm same-level neighbours (opt-in) through the decoded-mesh cache. */
   private scheduleNeighborPrefetch(x: number, y: number, level: number): void {
     if (!this.prefetchNeighbors) return;
+    this.panTracker.observe(x, y, level);
     const bounds = tileGridBounds(this.tilingScheme, level, 'geographic');
-    const coords = neighborTileCoords(x, y, level, bounds).filter((c) =>
+    const coords = directionalNeighborCoords(
+      x,
+      y,
+      level,
+      bounds,
+      this.panTracker.direction(),
+    ).filter((c) =>
       this.getTileDataAvailable(c.x, c.y, c.level),
     );
     scheduleTilePrefetch(coords, (px, py, plevel) => this.decodeTileGeometry(px, py, plevel));

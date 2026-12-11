@@ -22,7 +22,12 @@
  *     default because speculative decodes cost bandwidth on misses.
  */
 import { PromiseLruCache, ShardedPMTilesSource, YScheme } from '../core';
-import { neighborTileCoords, scheduleTilePrefetch, tileGridBounds } from './tile-prefetch';
+import {
+  PanDirectionTracker,
+  directionalNeighborCoords,
+  scheduleTilePrefetch,
+  tileGridBounds,
+} from './tile-prefetch';
 
 /**
  * Options for the direct (Mode B) PMTiles imagery provider.
@@ -81,6 +86,8 @@ export class PMTilesImageryProvider {
   private readonly requestYScheme: YScheme;
   private emptyTilePromise?: Promise<ImageBitmap>;
   private readonly prefetchNeighbors: boolean;
+  /** Pan-direction tracker: favours prefetch along the movement direction. */
+  private readonly panTracker = new PanDirectionTracker();
   /**
    * Decoded bitmaps by `${level}/${x}/${y}` request coordinates.
    * Absences (`undefined`) and failures self-evict; evicted bitmaps are
@@ -159,8 +166,9 @@ export class PMTilesImageryProvider {
   private scheduleNeighborPrefetch(x: number, y: number, level: number): void {
     if (!this.prefetchNeighbors) return;
     if (level < this.minimumLevel || level > this.maximumLevel) return;
+    this.panTracker.observe(x, y, level);
     const bounds = tileGridBounds(this.tilingScheme, level, 'web-mercator');
-    const coords = neighborTileCoords(x, y, level, bounds);
+    const coords = directionalNeighborCoords(x, y, level, bounds, this.panTracker.direction());
     scheduleTilePrefetch(coords, (px, py, plevel) => this.loadDecodedTile(px, py, plevel));
   }
 

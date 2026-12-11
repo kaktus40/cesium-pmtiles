@@ -346,7 +346,45 @@ You should see `High` on the tiles filling the viewport and `Low` on the
 speculative neighbour prefetches queued around the edges. Without the hint,
 every `Range` read shows `Medium`. Regression test:
 `tests/range-coalescing.test.ts` ("passes priority hint to the underlying
-fetch") asserts the hint reaches the mocked `fetch` verbatim.
+fetch`) asserts the hint reaches the mocked `fetch` verbatim.
+
+#### Pan-direction prediction (prefetch along the movement) {#pan-direction-prediction}
+
+Neighbour prefetch is speculative: when the user pans east, the west neighbour
+is almost certainly wasted work. `PanDirectionTracker` +
+`directionalNeighborCoords` (`src/cesium/tile-prefetch.ts`) make the prefetch
+*directional* without changing its cost model:
+
+- Each provider calls `tracker.observe(x, y, level)` for the tile it has just
+  genuinely served, then prefetches `directionalNeighborCoords(...)` instead of
+  the plain neighbour set.
+- The tracker folds each step into an exponentially smoothed velocity
+  (`0.5 * old + 0.5 * step`). One clean one-tile step is enough to yield a
+  direction; alternating jitter cancels out; a zoom-level change resets the
+  velocity (tile indices rescale across levels, so cross-level deltas would be
+  meaningless).
+- `direction()` returns the dominant-axis unit step in tile-index space
+  (`{ dx, dy }`, following the provider's Y convention — scheme-agnostic) once
+  the smoothed speed reaches 0.5 tile per served tile, else `{ dx: 0, dy: 0 }`.
+- With a direction, the neighbour set is reordered: the tile one step along
+  the pan first (the most likely next request), then the tile two steps ahead
+  (the likely next viewport centre), then the remaining neighbours. The extra
+  two-ahead tile is the *only* added speculative cost, and only while the user
+  is actually moving. At world edges or with no direction, the result is
+  exactly the plain neighbour set.
+
+**Why ordering matters:** `scheduleTilePrefetch` fires loads on a microtask in
+array order, so the predicted tiles enter each provider's cache (and the
+`RangeFetcher` queue) first. Combined with the HTTP Priority hints above, a
+loader that tags viewport work `'high'` and prefetch `'low'` lets the browser
+scheduler finish the predicted tiles ahead of the merely speculative ones.
+
+**Recette — verifying the prediction:** in DevTools → Network, pan steadily
+east and watch the `206` requests for the next tile: the tile directly east of
+the viewport (and the one beyond it) should be fetched *before* the west
+neighbour. Regression tests: `tests/tile-prefetch.test.ts` covers the tracker
+(east/west/row steps, jitter cancellation, zoom reset) and the ordering
+(two-ahead inclusion, edge degradation, no duplication).
 
 ### 6.7 Preparing your own COGs (GDAL)
 

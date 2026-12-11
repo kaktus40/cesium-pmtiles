@@ -27,6 +27,21 @@
  *     unlikely); level bounds are the provider's own min/max levels.
  *   - Scheduling uses a microtask so the tile Cesium is waiting for is
  *     never delayed by speculative work.
+ *
+ * Pan-direction prediction (opt-in beyond the neighbour set):
+ *   - `PanDirectionTracker` observes the sequence of genuinely served
+ *     tiles and smooths their per-step delta into a dominant unit-step
+ *     vector (tiles per request). A level change resets it: deltas
+ *     across zoom levels are meaningless because tile indices rescale.
+ *   - `directionalNeighborCoords` keeps the plain neighbour set but
+ *     orders it so the predicted next tile (one step along the pan
+ *     vector) is warmed first, followed by the tile two steps ahead
+ *     (the likely next viewport centre), then the remaining
+ *     neighbours. The cost is at most one extra speculative tile,
+ *     and only while the user is actually moving.
+ *   - Vectors are expressed in tile-index space (`dx` = column delta,
+ *     `dy` = row delta, following the provider's own Y convention), so
+ *     the heuristic is scheme-agnostic (XYZ, TMS, Geographic).
  */
 
 /** One tile coordinate in a provider's request space (level = zoom). */
@@ -102,6 +117,136 @@ export function neighborTileCoords(
   return candidates.filter(
     (c) => c.x >= bounds.minX && c.x <= bounds.maxX && c.y >= bounds.minY && c.y <= bounds.maxY,
   );
+}
+
+/**
+ * Dominant pan direction as a unit step in tile-index space.
+ * `dx` is the column delta per served tile, `dy` the row delta
+ * (following the provider's Y convention: `dy > 0` means increasing
+ * row index). Both zero means "no reliable direction yet".
+ */
+export interface PanVector {
+  dx: number;
+  dy: number;
+}
+
+/** Smoothing weight of the newest step in [`PanDirectionTracker`]. */
+const PAN_SMOOTHING = 0.5;
+
+/** Minimum smoothed speed (tiles per served tile) that counts as a pan. */
+const PAN_THRESHOLD = 0.5;
+
+/**
+ * Tracks the pan direction from the sequence of genuinely served
+ * tiles so neighbour prefetch can favour the movement direction.
+ *
+ * Each `observe` call folds the step from the previously observed
+ * tile into an exponentially-smoothed velocity (`0.5 * old + 0.5 *
+ * step`), which reacts to a single one-tile step yet ignores
+ * jitter (alternating ±1 steps cancel out). Observing a different
+ * zoom level resets the velocity — tile indices rescale across
+ * levels, so cross-level deltas would be nonsense.
+ *
+ * @example
+ * ```ts
+ * const tracker = new PanDirectionTracker();
+ * tracker.observe(10, 10, 5);
+ * tracker.observe(11, 10, 5); // stepped east
+ * tracker.direction(); // { dx: 1, dy: 0 }
+ * ```
+ */
+export class PanDirectionTracker {
+  private _lastX = 0;
+  private _lastY = 0;
+  private _lastLevel = -1;
+  private _vx = 0;
+  private _vy = 0;
+
+  /**
+   * Record a genuinely served tile. Call once per served (non-prefetch)
+   * tile, at the moment its neighbourhood is about to be prefetched.
+   *
+   * @param x — tile column index at `level`.
+   * @param y — tile row index at `level` (provider's Y convention).
+   * @param level — zoom level (unit: tile pyramid level, ≥ 0).
+   */
+  observe(x: number, y: number, level: number): void {
+    if (level !== this._lastLevel) {
+      this._vx = 0;
+      this._vy = 0;
+    } else {
+      this._vx = PAN_SMOOTHING * this._vx + (1 - PAN_SMOOTHING) * (x - this._lastX);
+      this._vy = PAN_SMOOTHING * this._vy + (1 - PAN_SMOOTHING) * (y - this._lastY);
+    }
+    this._lastX = x;
+    this._lastY = y;
+    this._lastLevel = level;
+  }
+
+  /**
+   * The dominant pan direction: the axis with the larger smoothed
+   * speed wins, provided it reaches `PAN_THRESHOLD` (0.5 tile per
+   * served tile). Returns `{ dx: 0, dy: 0 }` when no reliable
+   * direction emerges (idle, jitter, or right after a zoom change).
+   *
+   * @returns unit step vector in tile-index space.
+   */
+  direction(): PanVector {
+    const ax = Math.abs(this._vx);
+    const ay = Math.abs(this._vy);
+    if (ax >= ay && ax >= PAN_THRESHOLD) return { dx: this._vx > 0 ? 1 : -1, dy: 0 };
+    if (ay > ax && ay >= PAN_THRESHOLD) return { dx: 0, dy: this._vy > 0 ? 1 : -1 };
+    return { dx: 0, dy: 0 };
+  }
+
+  /** Forget the observed position and velocity (e.g. dataset switch). */
+  reset(): void {
+    this._lastLevel = -1;
+    this._vx = 0;
+    this._vy = 0;
+  }
+}
+
+/**
+ * Neighbours of `(x, y, level)` ordered by pan prediction.
+ *
+ * With a zero `pan` vector this is exactly
+ * [`neighborTileCoords`] (W/E/N/S order). With a direction, the
+ * neighbour one step along the vector comes first (the most likely
+ * next tile), then the tile two steps ahead (the likely next
+ * viewport centre), then the remaining neighbours in their usual
+ * order. The one-step neighbour is never duplicated, and anything
+ * outside `bounds` is dropped — at a world edge the result degrades
+ * to the plain neighbour set.
+ *
+ * @param x — tile column index at `level`.
+ * @param y — tile row index at `level` (provider's Y convention).
+ * @param level — zoom level.
+ * @param bounds — inclusive tile-index bounds at `level`.
+ * @param pan — dominant pan direction from [`PanDirectionTracker.direction`].
+ * @returns in-bounds neighbours, prediction-first.
+ */
+export function directionalNeighborCoords(
+  x: number,
+  y: number,
+  level: number,
+  bounds: TileGridBounds,
+  pan: PanVector,
+): TileCoord[] {
+  const base = neighborTileCoords(x, y, level, bounds);
+  if (pan.dx === 0 && pan.dy === 0) return base;
+  const inBounds = (cx: number, cy: number): boolean =>
+    cx >= bounds.minX && cx <= bounds.maxX && cy >= bounds.minY && cy <= bounds.maxY;
+  const oneStep = { x: x + pan.dx, y: y + pan.dy, level };
+  const twoSteps = { x: x + 2 * pan.dx, y: y + 2 * pan.dy, level };
+  const ordered: TileCoord[] = [];
+  if (inBounds(oneStep.x, oneStep.y)) ordered.push(oneStep);
+  if (inBounds(twoSteps.x, twoSteps.y)) ordered.push(twoSteps);
+  for (const c of base) {
+    if (c.x === oneStep.x && c.y === oneStep.y) continue;
+    ordered.push(c);
+  }
+  return ordered;
 }
 
 /**

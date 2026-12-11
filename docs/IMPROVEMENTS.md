@@ -8,7 +8,7 @@ Boxes are checked (`- [x]`) as each suggestion is implemented and committed.
 | # | Suggestion | Status | Details |
 |---|------------|--------|---------|
 | 1.1 | **HTTP `Priority` hints on Range fetches** | - [x] | Add `{ priority: 'high' }` in `fetch()` for tiles in the current viewport, `'low'` for prefetch. Passed via `RangeFetchOptions`. |
-| 1.2 | **Pan direction prediction** | - [~] | Measure the `(x,y)` delta between two consecutive `requestImage` calls; favour prefetch in the direction of movement. Simple heuristic in `tile-prefetch.ts`. |
+| 1.2 | **Pan direction prediction** | - [x] | Measure the `(x,y)` delta between two consecutive `requestImage` calls; favour prefetch in the direction of movement. Simple heuristic in `tile-prefetch.ts`. |
 | 1.3 | **Bundle splitting / tree-shaking** | - [ ] | Split tsup entry points (`pmtiles.js`, `cog.js`, `sw.js`) so PMTiles-only users do not ship the COG decoder. |
 | 1.4 | **ESLint + Prettier** | - [x] | Add `.eslintrc`, `.prettierrc`, `npm run lint` script, wire into `npm test` or pre-commit. |
 

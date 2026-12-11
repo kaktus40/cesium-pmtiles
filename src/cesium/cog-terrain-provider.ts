@@ -66,7 +66,12 @@ import { cogExtentToPixels, getCogBounds, getCogCrs, selectOverview } from '../c
 import { TiffMetadata } from '../core/cog-types';
 import { CogWorkerDecoderLike } from '../core/cog-worker';
 import { createCogWorkerDecoderForUrl } from '../core/cog-worker-pool';
-import { neighborTileCoords, scheduleTilePrefetch, tileGridBounds } from './tile-prefetch';
+import {
+  PanDirectionTracker,
+  directionalNeighborCoords,
+  scheduleTilePrefetch,
+  tileGridBounds,
+} from './tile-prefetch';
 
 /**
  * Options for constructing a CogTerrainProvider.
@@ -173,6 +178,8 @@ export class CogTerrainProvider {
   readonly workerDecoder?: CogWorkerDecoderLike;
   private readonly _ownsWorkerDecoder: boolean;
   private readonly _prefetchNeighbors: boolean;
+  /** Pan-direction tracker: favours prefetch along the movement direction. */
+  private readonly _panTracker = new PanDirectionTracker();
 
   private readonly minimumLevel: number;
   private maximumLevel: number;
@@ -332,8 +339,15 @@ export class CogTerrainProvider {
   private scheduleNeighborPrefetch(x: number, y: number, level: number): void {
     if (!this._prefetchNeighbors) return;
     if (level < this.minimumLevel || level > this.maximumLevel) return;
+    this._panTracker.observe(x, y, level);
     const bounds = tileGridBounds(this.tilingScheme, level, 'geographic');
-    const coords = neighborTileCoords(x, y, level, bounds).filter((c) =>
+    const coords = directionalNeighborCoords(
+      x,
+      y,
+      level,
+      bounds,
+      this._panTracker.direction(),
+    ).filter((c) =>
       this.getTileDataAvailable(c.x, c.y, c.level),
     );
     scheduleTilePrefetch(coords, (px, py, plevel) => this.loadTileGeometry(px, py, plevel));

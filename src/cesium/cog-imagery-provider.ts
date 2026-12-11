@@ -62,7 +62,12 @@ import {
   loadSourceTiles,
   prepareRasterSource,
 } from './cog-rasterizer';
-import { neighborTileCoords, scheduleTilePrefetch, tileGridBounds } from './tile-prefetch';
+import {
+  PanDirectionTracker,
+  directionalNeighborCoords,
+  scheduleTilePrefetch,
+  tileGridBounds,
+} from './tile-prefetch';
 
 /**
  * Options for constructing a CogImageryProvider. Provide either `url`
@@ -189,6 +194,8 @@ export class CogImageryProvider {
   /** Run decode+resample in the worker (`rgba` jobs) when true. */
   private readonly _composeInWorker: boolean;
   private readonly _prefetchNeighbors: boolean;
+  /** Pan-direction tracker: favours prefetch along the movement direction. */
+  private readonly _panTracker = new PanDirectionTracker();
   /** Final RGBA tiles by `${level}/${x}/${y}`; failures self-evict. */
   private readonly _rgbaCache: PromiseLruCache<Uint8ClampedArray<ArrayBuffer>>;
   /** Native-coordinate computations by `${level}/${x}/${y}` (skips reprojection on revisits). */
@@ -573,8 +580,15 @@ export class CogImageryProvider {
       east: rect.east * rad2deg,
       north: rect.north * rad2deg,
     };
+    this._panTracker.observe(x, y, level);
     const bounds = tileGridBounds(this.tilingScheme, level, 'web-mercator');
-    const coords = neighborTileCoords(x, y, level, bounds).filter((c) => {
+    const coords = directionalNeighborCoords(
+      x,
+      y,
+      level,
+      bounds,
+      this._panTracker.direction(),
+    ).filter((c) => {
       const e = this.tileExtent(c.x, c.y, c.level);
       return (
         e.west < coverage.east &&
