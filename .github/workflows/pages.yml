@@ -18,17 +18,14 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
           cache: 'npm'
 
-      # --legacy-peer-deps like ci.yml: with Node 22's npm, plain `npm ci`
-      # fails ERESOLVE on the @eslint/js ↔ eslint peer range (the Node 24
-      # release workflow resolves it natively).
-      - run: npm ci --legacy-peer-deps
+      - run: npm ci
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
@@ -76,7 +73,7 @@ jobs:
           cp -r node_modules/cesium/Build/Cesium/Assets _site/cesium/Assets
           du -sh _site _site/cesium _site/data _site/paris-cog
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
 
@@ -88,4 +85,4 @@ jobs:
     needs: build
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
