@@ -7,8 +7,18 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
+
+# Publishing model (migrated from the Actions artifact flow):
+# this workflow builds `_site` and pushes it to the `gh-pages` branch
+# (single orphan commit per deploy); GitHub Pages serves that branch.
+# The previous `actions/deploy-pages` flow repeatedly failed here: the
+# site is ~840 MB (Paris PMTiles dataset + Paris COGs), GitHub-side
+# artifact sync/queueing exceeded the action's hard 10-minute polling
+# cap (the `timeout` input is clamped to 600000 ms server-side), and
+# the action cancelled healthy deployments in `syncing_files` /
+# `deployment_queued`. Branch publishing deploys asynchronously
+# server-side with no such cancel, and identical blobs already exist
+# in the repository object store, so pushes stay small.
 
 concurrency:
   group: pages
@@ -17,6 +27,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
 
@@ -73,23 +85,13 @@ jobs:
           cp -r node_modules/cesium/Build/Cesium/Assets _site/cesium/Assets
           du -sh _site _site/cesium _site/data _site/paris-cog
 
-      - uses: actions/upload-pages-artifact@v5
+      # Same job as the build: publish_dir must exist on this runner.
+      # (No separate deploy job / pages artifact anymore — see the
+      # publishing-model note at the top of this file.)
+      - name: Publish site to gh-pages branch
+        uses: peaceiris/actions-gh-pages@v4
         with:
-          path: _site
-
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v5
-        with:
-          # The published site is ~840 MB (Paris PMTiles dataset + Paris
-          # COGs); GitHub-side sync/queueing routinely exceeds the
-          # action's 10-minute default polling timeout, which then
-          # cancels a perfectly healthy deployment (syncing_files /
-          # deployment_queued stuck past 600000 ms). Wait up to 50 min.
-          timeout: '3000000'
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./_site
+          publish_branch: gh-pages
+          force_orphan: true
