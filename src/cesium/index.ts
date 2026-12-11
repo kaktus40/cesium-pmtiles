@@ -16,3 +16,10 @@ export * from './cog-imagery-provider';
 export * from './cog-terrain-provider';
 export * from './cog-rasterizer';
 export * from './tile-prefetch';
+// Observability types returned by every provider's `getStats()`
+// (defined in core so provider modules stay bundle-split clean).
+export {
+  ProviderStatsCollector,
+  type ProviderStatsReport,
+  type ProviderStatsSnapshot,
+} from '../core/provider-stats';

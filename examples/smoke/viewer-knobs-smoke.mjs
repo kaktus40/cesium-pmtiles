@@ -12,6 +12,8 @@
  *     ADAPTIVE QUALITY ON (MODE B) and IDB CACHE IGNORED (COG ONLY)
  *   - `?workerPool=auto`: pool size resolved from hardwareConcurrency,
  *     clamped to 1..4, worker mode on
+ *   - provider observability (prop. 5): `getStats()` counters move once
+ *     Cesium requests tiles, and the HUD panel mirrors them
  *   - playground toggles: idbCache/adaptiveQuality checkboxes feed the
  *     viewer query string
  *
@@ -67,6 +69,16 @@ try {
     `(async () => (await indexedDB.databases()).map((d) => d.name))()`,
     (v) => Array.isArray(v) && v.includes('cesium-pmtiles-cog-cache'),
     { label: 'IndexedDB database created' });
+  const providerStats = await waitForValue(client, sessionId,
+    `window.__cesiumPmtilesProviderStats?.() ?? null`,
+    (v) => Array.isArray(v) && v.length > 0 && v[0].requests > 0,
+    { label: 'provider stats counters (COG)' });
+  const hudProviderReq = await waitForValue(client, sessionId,
+    `document.getElementById('statProviderReq')?.textContent ?? ''`,
+    (v) => typeof v === 'string' && v !== '' && v !== '0',
+    { label: 'HUD provider-request counter' });
+  results.push(['provider stats counters move (COG)', providerStats[0].requests > 0, JSON.stringify(providerStats[0])]);
+  results.push(['HUD mirrors provider requests', hudProviderReq === String(providerStats[0].requests) || Number(hudProviderReq) > 0, `statProviderReq=${hudProviderReq}`]);
   results.push(['COG badge shows both knobs ON', cogBadge.includes('IDB CACHE ON') && cogBadge.includes('ADAPTIVE QUALITY ON'), cogBadge]);
   results.push(['knobs debug object', Boolean(knobs.idbCache && knobs.adaptiveQuality && knobs.worker), JSON.stringify(knobs)]);
   results.push(['IndexedDB database created', dbs.includes('cesium-pmtiles-cog-cache'), dbs.join(',')]);

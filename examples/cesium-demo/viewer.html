@@ -181,6 +181,11 @@
         <div class="stat"><span>HTTP requests:</span> <span id="statReq">0</span></div>
         <div class="stat"><span>Bytes transferred:</span> <span id="statBytes">0</span></div>
         <div class="stat"><span>Mode:</span> <span id="statMode">—</span></div>
+        <div class="stat"><span>Provider requests:</span> <span id="statProviderReq">0</span></div>
+        <div class="stat"><span>Cache hit/miss:</span> <span id="statCache">0/0</span></div>
+        <div class="stat"><span>Worker jobs:</span> <span id="statWorker">0</span></div>
+        <div class="stat"><span>Cache-covered composes:</span> <span id="statPersistent">0</span></div>
+        <div class="stat"><span>AQ-capped / failures:</span> <span id="statAdaptive">0 / 0</span></div>
       </div>
     </div>
     <div id="cesiumContainer"></div>
@@ -535,6 +540,9 @@
         updateKnobBadge(!useServiceWorker);
 
         let terrainProvider;
+        // Providers whose `getStats()` counters feed the HUD stats panel
+        // (prop. 5); every direct provider created below registers here.
+        const statsProviders = [];
         let tilesetUrl;
         let layerJson = null;
 
@@ -573,6 +581,7 @@
             ...(prefetchEnabled ? { prefetchNeighbors: true } : {}),
             ...(adaptiveQualityEnabled ? { adaptiveQuality: adaptiveQualityOption } : {}),
           });
+          statsProviders.push(terrainProvider);
           tilesetUrl = 'pmtiles://buildings/tileset.json';
           try {
             const raw = await terrainSource.getMetadataResource('layer.json');
@@ -605,6 +614,11 @@
           prefetch: prefetchEnabled,
           useServiceWorker,
         };
+        // Same spirit: per-provider observability snapshots (requests,
+        // cache hits/misses, worker jobs, persistent hits, AQ caps,
+        // effective maximumLevel) for DevTools / browser automation.
+        window.__cesiumPmtilesProviderStats = () =>
+          statsProviders.map((p) => p.getStats());
 
         const parseOrthoMetadata = (orthoMeta) => {
           let rectangle;
@@ -668,6 +682,7 @@
                 ...(adaptiveQualityEnabled ? { adaptiveQuality: adaptiveQualityOption } : {}),
               });
           await cogProvider.readyPromise;
+          statsProviders.push(cogProvider);
           if (cogBandsMode) {
             cogLegendText =
               'Sentinel-2 natural colour composed live from the B04/B03/B02 uint16 reflectance ' +
@@ -793,8 +808,8 @@
             const { rectangle, minZoom, maxZoom } = parseOrthoMetadata(orthoMeta);
             maxOrthoZoom = maxZoom;
 
-            createOrthoProvider = (minLevel = minZoom, maxLevel = maxOrthoZoom) =>
-              new PMTilesImageryProvider({
+            createOrthoProvider = (minLevel = minZoom, maxLevel = maxOrthoZoom) => {
+              const provider = new PMTilesImageryProvider({
                 source: orthoSource,
                 cesium: Cesium,
                 minimumLevel: minLevel,
@@ -803,6 +818,9 @@
                 ...(prefetchEnabled ? { prefetchNeighbors: true } : {}),
                 ...(adaptiveQualityEnabled ? { adaptiveQuality: adaptiveQualityOption } : {}),
               });
+              statsProviders.push(provider);
+              return provider;
+            };
             viewer.imageryLayers.addImageryProvider(createOrthoProvider());
           }
           // Populate the draping level selector with levels 1..maxOrthoZoom.
@@ -838,6 +856,7 @@
             ...(adaptiveQualityEnabled ? { adaptiveQuality: adaptiveQualityOption } : {}),
           });
           await cogTerrainProvider.readyPromise;
+          statsProviders.push(cogTerrainProvider);
           viewer.terrainProvider = cogTerrainProvider;
           // The synthetic test DEM spans only -300..+500 m over ~230 km
           // (slope < 1%): exaggerate vertically so the relief is visible.
@@ -940,6 +959,11 @@
         const statReqEl = document.getElementById('statReq');
         const statBytesEl = document.getElementById('statBytes');
         const statModeEl = document.getElementById('statMode');
+        const statProviderReqEl = document.getElementById('statProviderReq');
+        const statCacheEl = document.getElementById('statCache');
+        const statWorkerEl = document.getElementById('statWorker');
+        const statPersistentEl = document.getElementById('statPersistent');
+        const statAdaptiveEl = document.getElementById('statAdaptive');
         let buildingsEnabled = true;
 
         const buildingStyle = createBuildingStyleShader({
@@ -1101,6 +1125,29 @@
             }
             statReqEl.textContent = String(entries.length);
             statBytesEl.textContent = String(Math.round(bytes / 1024)) + ' KiB';
+            // Provider observability counters (prop. 5), summed over
+            // every direct provider this page created. Mode A (SW) has
+            // no direct tile providers for imagery/terrain, so these
+            // stay at zero there and the HTTP counters above carry the
+            // signal. Semantics per counter: `core/provider-stats.ts`.
+            const agg = {
+              requests: 0,
+              cacheHits: 0,
+              cacheMisses: 0,
+              workerJobs: 0,
+              persistentHits: 0,
+              adaptiveCappedRequests: 0,
+              failures: 0,
+            };
+            for (const p of statsProviders) {
+              const s = p.getStats();
+              for (const k of Object.keys(agg)) agg[k] += Number(s[k]) || 0;
+            }
+            statProviderReqEl.textContent = String(agg.requests);
+            statCacheEl.textContent = `${agg.cacheHits}/${agg.cacheMisses}`;
+            statWorkerEl.textContent = String(agg.workerJobs);
+            statPersistentEl.textContent = String(agg.persistentHits);
+            statAdaptiveEl.textContent = `${agg.adaptiveCappedRequests} / ${agg.failures}`;
             statsEl.hidden = false;
           } catch {
             // ignore

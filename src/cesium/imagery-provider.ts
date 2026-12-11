@@ -25,6 +25,9 @@
  *     load are timed by the shared core controller; slow loads lower
  *     the served level cap and deeper requests are served from the
  *     capped ancestor tile (floor-division works in XYZ and TMS alike).
+ *   - Observability: {@link getStats} snapshots the counters in
+ *     `core/provider-stats.ts` (requests, cache hits/misses, adaptive
+ *     rewrites, failures) for HUD/DevTools diagnostics.
  */
 // Specific-module imports (not the `../core` barrel): keeps the
 // `pmtiles` bundle entry's import graph free of the COG decoder, so
@@ -34,6 +37,10 @@ import {
   AdaptiveQualityOptions,
   resolveAdaptiveQualityController,
 } from '../core/adaptive-quality';
+import {
+  ProviderStatsCollector,
+  ProviderStatsReport,
+} from '../core/provider-stats';
 import { PromiseLruCache } from '../core/promise-lru-cache';
 import { ShardedPMTilesSource } from '../core/sharded-source';
 import { YScheme } from '../core/types';
@@ -131,6 +138,8 @@ export class PMTilesImageryProvider {
    * `close()`d via the cache's `onEvict` hook.
    */
   private readonly bitmapCache: PromiseLruCache<ImageBitmap | undefined>;
+  /** Observability counters (see `core/provider-stats.ts`); read via {@link getStats}. */
+  private readonly _stats = new ProviderStatsCollector();
 
   constructor(options: PMTilesImageryProviderOptions) {
     const Cesium = options.cesium;
@@ -207,6 +216,12 @@ export class PMTilesImageryProvider {
     level: number,
   ): Promise<ImageBitmap | undefined> {
     const key = `${level}/${x}/${y}`;
+    // Stats: an existing entry (settled or in-flight — concurrent
+    // callers coalesce onto it) is a hit, a new fetch/decode a miss.
+    // Prefetch warmings flow through here too and are counted alike;
+    // `requests` (in `requestImage`) counts Cesium calls only.
+    if (this.bitmapCache.get(key)) this._stats.recordCacheHit();
+    else this._stats.recordCacheMiss();
     const load = async (): Promise<ImageBitmap | undefined> => {
       const tile = await this.source.getTile(level, x, y, this.requestYScheme);
       if (!tile) return undefined;
@@ -243,6 +258,7 @@ export class PMTilesImageryProvider {
   }
 
   async requestImage(x: number, y: number, level: number): Promise<ImageBitmap | undefined> {
+    this._stats.recordRequest();
     // Adaptive quality: requests deeper than the current cap are
     // served from the capped ancestor tile (Cesium upscales it over
     // the requested footprint). Floor-division by 2^shift is the
@@ -250,13 +266,20 @@ export class PMTilesImageryProvider {
     // rewrite is safe for either `requestYScheme`.
     const aq = this.adaptiveQuality;
     if (aq?.isCapped(level)) {
+      this._stats.recordAdaptiveCappedRequest();
       const cappedLevel = aq.maximumLevel;
       const shift = level - cappedLevel;
       x = Math.floor(x / 2 ** shift);
       y = Math.floor(y / 2 ** shift);
       level = cappedLevel;
     }
-    const bitmap = await this.loadDecodedTile(x, y, level);
+    let bitmap: ImageBitmap | undefined;
+    try {
+      bitmap = await this.loadDecodedTile(x, y, level);
+    } catch (err) {
+      this._stats.recordFailure();
+      throw err;
+    }
     if (!bitmap) {
       if (typeof ImageData !== 'undefined' && typeof createImageBitmap === 'function') {
         this.emptyTilePromise ??= createImageBitmap(new ImageData(1, 1));
@@ -266,6 +289,16 @@ export class PMTilesImageryProvider {
     }
     this.scheduleNeighborPrefetch(x, y, level);
     return bitmap;
+  }
+
+  /**
+   * Observability snapshot (see `core/provider-stats.ts`): Cesium-facing
+   * request count, decoded-bitmap cache hits/misses (prefetch warmings
+   * included), adaptive-cap rewrites and failures, plus the effective
+   * `maximumLevel` right now. A copy — mutating it is harmless.
+   */
+  getStats(): ProviderStatsReport {
+    return { ...this._stats.snapshot(), maximumLevel: this.maximumLevel };
   }
 
   /**

@@ -60,6 +60,10 @@ import {
 } from '../core/adaptive-quality';
 import { TiffMetadata } from '../core/cog-types';
 import { NativeCoordsCache } from '../core/native-coords-cache';
+import {
+  ProviderStatsCollector,
+  ProviderStatsReport,
+} from '../core/provider-stats';
 import { PromiseLruCache } from '../core/promise-lru-cache';
 import {
   CogComposedTileBitmap,
@@ -266,6 +270,8 @@ export class CogImageryProvider {
   >();
   /** Native-coordinate computations by `${level}/${x}/${y}` (skips reprojection on revisits). */
   private readonly _nativeCoordsCache: NativeCoordsCache;
+  /** Observability counters (see `core/provider-stats.ts`); read via {@link getStats}. */
+  private readonly _stats = new ProviderStatsCollector();
 
   constructor(options: CogImageryProviderOptions) {
     const hasBands =
@@ -339,14 +345,16 @@ export class CogImageryProvider {
       this.rangeFetcher,
       96,
       decoder
-        ? (source, tx, ty) =>
-            decoder.decodeSamples(
+        ? (source, tx, ty) => {
+            this._stats.recordWorkerJob();
+            return decoder.decodeSamples(
               source.url,
               source.metadata,
               tx * source.effTileW,
               ty * source.effTileL,
               source.overview,
-            )
+            );
+          }
         : undefined,
       this.idbCache,
     );
@@ -740,7 +748,10 @@ export class CogImageryProvider {
     // what makes a reload with `idbCache` warm: every internal tile
     // is already in IndexedDB.
     const fromCache = await this.tryComposeFromCache(specs, nativeCoords, tw, th, bbox);
-    if (fromCache) return fromCache;
+    if (fromCache) {
+      this._stats.recordPersistentHit();
+      return fromCache;
+    }
 
     // Phase 3 fast path: worker decodes + resamples, returns final
     // RGBA. Any failure (stale worker script, decode error) falls back
@@ -750,6 +761,7 @@ export class CogImageryProvider {
         // With a persistent cache, also collect the decoded internal
         // tiles (item 3) so later tiles/reloads can reuse them.
         if (this.idbCache && typeof this.workerDecoder.composeRgbaWithSamples === 'function') {
+          this._stats.recordWorkerJob();
           const { rgba, samples } = await this.workerDecoder.composeRgbaWithSamples({
             sources: specs,
             mode: this.mode,
@@ -762,6 +774,7 @@ export class CogImageryProvider {
           await this.storeReturnedSamples(specs, samples);
           return rgba;
         }
+        this._stats.recordWorkerJob();
         return await this.workerDecoder.composeRgba({
           sources: specs,
           mode: this.mode,
@@ -887,10 +900,12 @@ export class CogImageryProvider {
     y: number,
     level: number,
   ): Promise<ImageBitmap | undefined> {
+    this._stats.recordRequest();
     if (!this._initialized) {
       await this.readyPromise;
     }
     if (!this._metadata) {
+      this._stats.recordFailure();
       console.warn('CogImageryProvider: COG metadata not yet loaded');
       return undefined;
     }
@@ -900,6 +915,7 @@ export class CogImageryProvider {
     // consistently use the ancestor coordinates.
     const aq = this.adaptiveQuality;
     if (aq?.isCapped(level)) {
+      this._stats.recordAdaptiveCappedRequest();
       const cappedLevel = aq.maximumLevel;
       const shift = level - cappedLevel;
       const ancestorX = Math.floor(x / 2 ** shift);
@@ -914,12 +930,14 @@ export class CogImageryProvider {
       try {
         const rgba = await warm;
         const bitmap = await this.rgbaToBitmap(rgba);
+        this._stats.recordCacheHit();
         this.scheduleNeighborPrefetch(x, y, level);
         return bitmap;
       } catch {
         // Failed entry (pending eviction): fall through to cold paths.
       }
     }
+    this._stats.recordCacheMiss();
     // 2. Cold tile: worker bitmap fast-path when available. The bitmap
     // arrives ready to hand to Cesium — no main-thread copy or wrap.
     // Concurrent callers for the same tile share one in-flight compose
@@ -945,6 +963,7 @@ export class CogImageryProvider {
           bbox,
         );
         if (fromCache) {
+          this._stats.recordPersistentHit();
           this.scheduleNeighborPrefetch(x, y, level);
           return this.rgbaToBitmap(fromCache);
         }
@@ -974,6 +993,7 @@ export class CogImageryProvider {
           // Only the creator's compose is timed (sharers await the same
           // job; timing them too would over-count one slow load).
           pending = this.adaptiveQuality ? this.adaptiveQuality.measure(compose) : compose();
+          this._stats.recordWorkerJob();
           this._pendingBitmapComposes.set(key, pending);
         }
       }
@@ -998,9 +1018,26 @@ export class CogImageryProvider {
       }
     }
     // 3. Bytes path (cached).
-    const rgba = await this.getRgbaTile(x, y, level);
-    const bitmap = await this.rgbaToBitmap(rgba);
-    this.scheduleNeighborPrefetch(x, y, level);
-    return bitmap;
+    try {
+      const rgba = await this.getRgbaTile(x, y, level);
+      const bitmap = await this.rgbaToBitmap(rgba);
+      this.scheduleNeighborPrefetch(x, y, level);
+      return bitmap;
+    } catch (err) {
+      this._stats.recordFailure();
+      throw err;
+    }
+  }
+
+  /**
+   * Observability snapshot (see `core/provider-stats.ts`): Cesium-facing
+   * request count, final-RGBA cache hits/misses (Cesium-facing requests
+   * only; neighbour-prefetch warmings are not counted here), worker
+   * compose/decode jobs, persistent-cache composes, adaptive-cap
+   * rewrites and ultimate failures, plus the effective `maximumLevel`
+   * right now. A copy — mutating it is harmless.
+   */
+  getStats(): ProviderStatsReport {
+    return { ...this._stats.snapshot(), maximumLevel: this.maximumLevel };
   }
 }

@@ -68,6 +68,10 @@ import {
   CogIdbCacheOptions,
   resolveCogIdbCache,
 } from '../core/cog-idb-cache';
+import {
+  ProviderStatsCollector,
+  ProviderStatsReport,
+} from '../core/provider-stats';
 import { PromiseLruCache } from '../core/promise-lru-cache';
 import { RangeFetcher } from '../core/range-fetcher';
 import { sampleBilinearHeightGrid } from '../core/cog-rasterize';
@@ -238,6 +242,8 @@ export class CogTerrainProvider {
     height: number;
     heights: Float32Array;
   }>;
+  /** Observability counters (see `core/provider-stats.ts`); read via {@link getStats}. */
+  private readonly _stats = new ProviderStatsCollector();
   private _metadata: TiffMetadata | null = null;
   private _bounds: { west: number; south: number; east: number; north: number } | undefined;
 
@@ -421,7 +427,17 @@ export class CogTerrainProvider {
    *          intersect the COG extent (Cesium then falls back gracefully).
    */
   async requestTileGeometry(x: number, y: number, level: number): Promise<any> {
-    const result = await this.loadTileGeometry(x, y, level);
+    this._stats.recordRequest();
+    if (this.adaptiveQuality?.isCapped(level)) {
+      this._stats.recordAdaptiveCappedRequest();
+    }
+    let result: any;
+    try {
+      result = await this.loadTileGeometry(x, y, level);
+    } catch (err) {
+      this._stats.recordFailure();
+      throw err;
+    }
     this.scheduleNeighborPrefetch(x, y, level);
     return result;
   }
@@ -538,6 +554,7 @@ export class CogTerrainProvider {
           const decoded = await this.decodeHeightTile(tx, ty, overview, effTileW, effTileL);
           return { tx, ty, decoded };
         } catch (err) {
+          this._stats.recordFailure();
           console.warn(
             `CogTerrainProvider: failed to decode COG tile (${tx},${ty}):`,
             err,
@@ -634,14 +651,23 @@ export class CogTerrainProvider {
     }
     const level = overview?.level ?? 0;
     const key = `${level}#${tx},${ty}`;
+    // Stats: this provider's "tile cache" is the internal height-tile
+    // cache (final Cesium geometry is resampled per request), so hits/
+    // misses are counted per internal tile — see `core/provider-stats.ts`.
+    if (this._heightTileCache.get(key)) this._stats.recordCacheHit();
+    else this._stats.recordCacheMiss();
     return this._heightTileCache.getOrLoad(key, async () => {
       const idb = this.idbCache;
       if (idb) {
         // Cross-reload hit (2.2); the ETag check inside guards against
         // the DEM file having been replaced since the tile stored.
         const hit = await idb.getHeights(this.url, level, tx, ty, metadata.etag);
-        if (hit) return hit;
+        if (hit) {
+          this._stats.recordPersistentHit();
+          return hit;
+        }
       }
+      if (this.workerDecoder) this._stats.recordWorkerJob();
       const decoded = this.workerDecoder
         ? await this.workerDecoder.decodeFloat32(
             this.url,
@@ -670,6 +696,17 @@ export class CogTerrainProvider {
    * belongs to the caller (e.g. one decoder shared by imagery + terrain).
    * Safe to call when no worker is configured.
    */
+  /**
+   * Observability snapshot (see `core/provider-stats.ts`): Cesium-facing
+   * request count, internal height-tile cache hits/misses (prefetch
+   * warmings included), worker decode jobs, persistent IndexedDB hits,
+   * above-cap requests and failures, plus the effective `maximumLevel`
+   * right now. A copy — mutating it is harmless.
+   */
+  getStats(): ProviderStatsReport {
+    return { ...this._stats.snapshot(), maximumLevel: this.maximumLevel };
+  }
+
   dispose(): void {
     this._heightTileCache.clear();
     if (this._ownsWorkerDecoder) {

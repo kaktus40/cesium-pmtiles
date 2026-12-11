@@ -33,6 +33,10 @@ import {
 } from '../core/adaptive-quality';
 import { toStandaloneArrayBuffer } from '../core/array-buffer';
 import { decompressGzip, isGzipBytes } from '../core/gzip';
+import {
+  ProviderStatsCollector,
+  ProviderStatsReport,
+} from '../core/provider-stats';
 import { PromiseLruCache } from '../core/promise-lru-cache';
 import { ShardedPMTilesSource } from '../core/sharded-source';
 import { YScheme } from '../core/types';
@@ -133,6 +137,8 @@ export class PMTilesTerrainProvider {
    * Absences (`null`) and failures self-evict, so later requests retry.
    */
   private readonly meshCache: PromiseLruCache<DecodedQuantizedMesh | null>;
+  /** Observability counters (see `core/provider-stats.ts`); read via {@link getStats}. */
+  private readonly _stats = new ProviderStatsCollector();
   private layerJson: Record<string, any> = {};
 
   constructor(options: PMTilesTerrainProviderOptions) {
@@ -251,6 +257,11 @@ export class PMTilesTerrainProvider {
     level: number,
   ): Promise<DecodedQuantizedMesh | null> {
     const key = `${level}/${x}/${y}`;
+    // Stats: an existing mesh-cache entry (settled or in-flight) is a
+    // hit, a new fetch/gunzip/decode a miss. Prefetch warmings flow
+    // through here too; `requests` counts Cesium calls only.
+    if (this.meshCache.get(key)) this._stats.recordCacheHit();
+    else this._stats.recordCacheMiss();
     const load = async (): Promise<DecodedQuantizedMesh | null> => {
       const tile = await this.source.getTile(level, x, y, this.requestYScheme);
       if (!tile) return null;
@@ -291,13 +302,21 @@ export class PMTilesTerrainProvider {
   }
 
   async requestTileGeometry(x: number, y: number, level: number): Promise<any> {
+    this._stats.recordRequest();
     // Above the adaptive cap (or the configured ceiling) Cesium
     // should already have been told "no data"; direct callers get
     // the same fallback (`undefined` = use the parent tile).
     if (level > this.maximumLevel || this.adaptiveQuality?.isCapped(level)) {
+      this._stats.recordAdaptiveCappedRequest();
       return undefined;
     }
-    const mesh = await this.decodeTileGeometry(x, y, level);
+    let mesh: DecodedQuantizedMesh | null;
+    try {
+      mesh = await this.decodeTileGeometry(x, y, level);
+    } catch (err) {
+      this._stats.recordFailure();
+      throw err;
+    }
     if (!mesh) {
       return undefined;
     }
@@ -326,5 +345,15 @@ export class PMTilesTerrainProvider {
       waterMask: mesh.waterMask,
       createdByUpsampling: false,
     });
+  }
+
+  /**
+   * Observability snapshot (see `core/provider-stats.ts`): Cesium-facing
+   * request count, decoded-mesh cache hits/misses (prefetch warmings
+   * included), above-cap turn-aways and failures, plus the effective
+   * `maximumLevel` right now. A copy — mutating it is harmless.
+   */
+  getStats(): ProviderStatsReport {
+    return { ...this._stats.snapshot(), maximumLevel: this.maximumLevel };
   }
 }
