@@ -51,19 +51,20 @@
     </div>
     <p class="intro">
       Phase 3 is <strong>not new datasets</strong>: it re-runs the Phase 2 COGs with the
-      heavy work moved off the main thread. TIFF metadata parsing and internal tile
-      decompression (Deflate/LZW, and JPEG/WebP via the browser decoder) run in a Web
-      Worker built as <code>dist/cog-worker.js</code>; the page only resamples pixels
-      into Cesium tiles. Result on screen is identical — what changes is responsiveness
-      while tiles stream (compare the tabs here with their Phase 2 counterparts, and
-      watch DevTools → Performance/Network).
+      heavy work moved off the main thread. TIFF metadata parsing, internal tile
+      decompression (Deflate/LZW, JPEG/WebP via the browser decoder) <em>and</em> per-pixel
+      reprojection/resampling run in a Web Worker built as <code>dist/cog-worker.js</code>
+      (`rgba` jobs). The worker posts back transferable RGBA bytes ready for Cesium; the
+      page only wraps them in an <code>ImageBitmap</code>. Result on screen is identical
+      — what changes is responsiveness while tiles stream (compare the tabs here with
+      their Phase 2 counterparts, and watch DevTools → Performance/Network).
     </p>
 
     <h2>How the worker path works</h2>
     <div class="info" style="margin-top:4px">
       <ol>
-        <li>The provider sends <em>jobs</em> (metadata / samples / float32 heights) to the worker — never bulk pixel data.</li>
-        <li>The worker fetches tile Ranges itself (same origin / same CORS bucket as Phase 2 — no proxy, no bytes round-tripping through the page), decompresses, and posts back a transferable <code>ArrayBuffer</code> (zero-copy handback).</li>
+        <li>The provider sends <em>jobs</em> to the worker: metadata (once per URL), sample tiles, height tiles, or full RGBA composes (`rgba`) — never bulk pixel data round-tripping through the page.</li>
+        <li>The worker fetches tile Ranges itself (same origin / same CORS bucket as Phase 2 — no proxy), decodes, resamples into RGBA, and posts back transferable RGBA bytes (zero-copy handback).</li>
         <li>COG metadata is sent <strong>once per URL</strong>: the worker caches it and later jobs omit it (a newer metadata object refreshes the cache). Failures reject only their own job.</li>
         <li>Limits to know: the worker script must be reachable same-origin (<code>dist/cog-worker.js</code>); JPEG/WebP tiles need <code>createImageBitmap</code> <em>in the worker</em> (modern browsers have it; otherwise an explicit error names the unsupported codec); ZSTD tiles only work where the browser offers <code>DecompressionStream('zstd')</code> in workers.</li>
       </ol>
@@ -109,8 +110,8 @@
         }),
         summary: 'The three-band UTM composition with all fetches and decompression inside the worker.',
         points: [
-          'What moves: three metadata parses + three bands × tile decompression. The worker issues the Range requests to the Sentinel-2 bucket itself (CORS applies to the worker exactly as to the page — still no proxy).',
-          'Subtlety — no pixel round-trips: only finished sample tiles are transferred back (transferable buffers); the expensive per-pixel reprojection/stretch still happens in the page, which is cheap arithmetic compared with decompression.',
+          'What moves: three metadata parses + three bands × tile decompression + per-pixel UTM reprojection and stretch — the whole composition runs in the worker.',
+          'Subtlety — no pixel round-trips: only finished RGBA bytes (4 per output pixel) are transferred back, not intermediate sample tiles; nothing blocks the main thread while bands stream in from CORS.',
           'Counterpart: cog.html#sentinel-bands. Same stretch (3000), same UTM reprojection — compare scrolling smoothness while tiles stream in.'
         ]
       },

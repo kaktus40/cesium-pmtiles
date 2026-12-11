@@ -182,6 +182,7 @@
         CogImageryProvider,
         CogTerrainProvider,
         createCogWorkerDecoder,
+        createCogWorkerPool,
         RangeFetcher,
         getCogBounds,
         readCogMetadata,
@@ -237,9 +238,22 @@
       // (./dist/cog-worker.js, served like every other dist asset). COG
       // terrain is heightmap-only (quantized-mesh generation on the fly was
       // removed — mesh simplification per tile proved impractical).
-      const cogWorkerEnabled = params.get('worker') === '1';
+      // Optimisation knobs (all off/default unless requested):
+      //  - `?workerPool=N` (N>1) implies worker=1 and spreads decode jobs
+      //    least-busy-first over N workers instead of one.
+      //  - `?prefetch=1` makes every provider warm its four same-level
+      //    neighbour tiles after serving one (bandwidth/CPU trade-off).
+      // With a worker configured, imagery tiles are composed fully in the
+      // worker (`rgba` jobs — final RGBA bytes come back); final RGBA
+      // tiles are cached by the provider either way.
+      const cogWorkerPoolSize = Math.max(0, Math.floor(Number(params.get('workerPool') ?? '0')) || 0);
+      const cogWorkerEnabled = params.get('worker') === '1' || cogWorkerPoolSize > 1;
+      const prefetchEnabled = params.get('prefetch') === '1';
+      const cogWorkerUrl = new URL('./dist/cog-worker.js', window.location.href);
       const cogWorkerDecoder = cogWorkerEnabled
-        ? createCogWorkerDecoder(new URL('./dist/cog-worker.js', window.location.href))
+        ? cogWorkerPoolSize > 1
+          ? createCogWorkerPool(cogWorkerUrl, cogWorkerPoolSize)
+          : createCogWorkerDecoder(cogWorkerUrl)
         : undefined;
       // HUD phase badge: the same viewer serves all phases — Phase 1
       // (Paris PMTiles, the default), Phase 2 (COG streaming, selected by
@@ -476,7 +490,11 @@
             yScheme: 'xyz',
           });
           installPMTilesResourceHook(Cesium.Resource, new Map([['buildings', buildingsSource]]));
-          terrainProvider = new PMTilesTerrainProvider({ source: terrainSource, cesium: Cesium });
+          terrainProvider = new PMTilesTerrainProvider({
+            source: terrainSource,
+            cesium: Cesium,
+            ...(prefetchEnabled ? { prefetchNeighbors: true } : {}),
+          });
           tilesetUrl = 'pmtiles://buildings/tileset.json';
           try {
             const raw = await terrainSource.getMetadataResource('layer.json');
@@ -545,6 +563,7 @@
                 minimumLevel: 0,
                 maximumLevel: 18,
                 ...(cogWorkerDecoder ? { cogWorkerDecoder } : {}),
+                ...(prefetchEnabled ? { prefetchNeighbors: true } : {}),
               })
             : new CogImageryProvider({
                 url: cogProviderUrl,
@@ -553,6 +572,7 @@
                 minimumLevel: 0,
                 maximumLevel: 18,
                 ...(cogWorkerDecoder ? { cogWorkerDecoder } : {}),
+                ...(prefetchEnabled ? { prefetchNeighbors: true } : {}),
               });
           await cogProvider.readyPromise;
           if (cogBandsMode) {
@@ -687,6 +707,7 @@
                 minimumLevel: minLevel,
                 maximumLevel: maxLevel,
                 ...(rectangle ? { rectangle } : {}),
+                ...(prefetchEnabled ? { prefetchNeighbors: true } : {}),
               });
             viewer.imageryLayers.addImageryProvider(createOrthoProvider());
           }
@@ -718,6 +739,7 @@
             cesium: Cesium,
             rangeFetcher: new RangeFetcher(),
             ...(cogWorkerDecoder ? { cogWorkerDecoder } : {}),
+            ...(prefetchEnabled ? { prefetchNeighbors: true } : {}),
           });
           await cogTerrainProvider.readyPromise;
           viewer.terrainProvider = cogTerrainProvider;
@@ -793,8 +815,14 @@
               (cogLegendText ||
                 'Add ?cog=<imagery COG URL> to drape imagery on this terrain.');
           }
+          const decodeLabel = !cogWorkerEnabled
+            ? 'main thread'
+            : cogWorkerPoolSize > 1
+              ? `Web Worker pool x${cogWorkerPoolSize} (decode+resample)`
+              : 'Web Worker (decode+resample)';
           statusEl.textContent +=
-            ` Terrain: heightmap; tile decoding: ${cogWorkerEnabled ? 'Web Worker' : 'main thread'}.`;
+            ` Terrain: heightmap; tile decoding: ${decodeLabel}` +
+            `${prefetchEnabled ? '; neighbour prefetch ON (?prefetch=1)' : ''}.`;
         }
 
         // COG mode has no 3D buildings dataset: skip the buildings tileset
