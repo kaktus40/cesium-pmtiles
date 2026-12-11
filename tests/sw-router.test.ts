@@ -6,8 +6,18 @@
  * serving itself is covered by `sw-full-response-cache.test.ts`,
  * `provider-caches.test.ts` and `core.test.ts`.
  */
-import { describe, expect, it } from 'vitest';
-import { PMTilesSwRouter } from '../src/sw/pmtiles-sw-router';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TileType, zxyToTileId } from '../src/core';
+import { ShardedPMTilesSource } from '../src/core/sharded-source';
+import {
+  classifySwRequestPriority,
+  PMTilesSwRouter,
+} from '../src/sw/pmtiles-sw-router';
+import { buildPMTilesBuffer } from './helpers/pmtiles-builder';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 const dataset = { url: 'https://cdn.example/data.pmtiles', tileFormat: 'png' as const };
 
@@ -60,7 +70,7 @@ describe('PMTilesSwRouter.handleRequest routing errors', () => {
     expect(await res.text()).toContain('Unknown PMTiles dataset alias: nope');
   });
 
-  it('defaults an empty resource path to layer.json (404 when the archive has none)', async () => {
+  it('defaults an empty resource path to layer.json (offline stub surfaces as 404/500)', async () => {
     // No fetchImpl: registering the dataset performs no I/O, and the
     // empty-resource request resolves to `layer.json` — with no network
     // stub the source read fails, surfacing as the router's 500 path
@@ -74,5 +84,141 @@ describe('PMTilesSwRouter.handleRequest routing errors', () => {
     });
     const res = await router.handleRequest(new Request('http://localhost/__pmtiles__/data/'));
     expect([404, 500]).toContain(res.status);
+  });
+});
+
+/** Range-serve `archiveBytes` through a vi.fn fetch. */
+function rangeFetchMock(archiveBytes: Uint8Array) {
+  return vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const range = (init?.headers as Record<string, string>)?.Range ?? '';
+    const [, s, e] = /bytes=(\d+)-(\d+)/.exec(range)!;
+    const start = Number(s);
+    const end = Math.min(Number(e), archiveBytes.byteLength - 1);
+    return new Response(archiveBytes.slice(start, end + 1), {
+      status: 206,
+      headers: { 'Content-Range': `bytes ${start}-${end}/${archiveBytes.byteLength}` },
+    });
+  });
+}
+
+/** Archive with the tiles the scheduler tests queue up, plus layer.json. */
+function schedulerArchive() {
+  return buildPMTilesBuffer({
+    tiles: [
+      { tileId: zxyToTileId(0, 0, 0), data: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0]) },
+      { tileId: zxyToTileId(2, 0, 0), data: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 2]) },
+      { tileId: zxyToTileId(2, 1, 1), data: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 3]) },
+    ],
+    tileType: TileType.Png,
+    metadata: { 'layer.json': { format: 'png' } },
+  });
+}
+
+/** Let queued microtasks/timers settle so queued productions can start. */
+async function flushRouter(): Promise<void> {
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+describe('classifySwRequestPriority (prop. 11)', () => {
+  it('tiers metadata first, then terrain/GLB, then imagery/vector; level = zoom', () => {
+    expect(classifySwRequestPriority('layer.json')).toEqual({ tier: 0, level: 0 });
+    expect(classifySwRequestPriority('tileset.json')).toEqual({ tier: 0, level: 0 });
+    expect(classifySwRequestPriority('sub/a.json')).toEqual({ tier: 0, level: 0 });
+    expect(classifySwRequestPriority('tilemapresource.xml')).toEqual({ tier: 0, level: 0 });
+    expect(classifySwRequestPriority('3/2/1.terrain')).toEqual({ tier: 1, level: 3 });
+    expect(classifySwRequestPriority('3/2/1.glb')).toEqual({ tier: 1, level: 3 });
+    expect(classifySwRequestPriority('3/2/1.webp')).toEqual({ tier: 2, level: 3 });
+    expect(classifySwRequestPriority('3/2/1.PNG')).toEqual({ tier: 2, level: 3 });
+    expect(classifySwRequestPriority('3/2/1.mvt')).toEqual({ tier: 2, level: 3 });
+  });
+});
+
+describe('PMTilesSwRouter production queue (prop. 11)', () => {
+  it('with cap 1: metadata and coarse tiles jump ahead of a queued deep tile', async () => {
+    const events: string[] = [];
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const originalGetTile = ShardedPMTilesSource.prototype.getTile;
+    let firstTile = true;
+    vi.spyOn(ShardedPMTilesSource.prototype, 'getTile').mockImplementation(
+      async function (this: ShardedPMTilesSource, z: number, x: number, y: number, scheme: any) {
+        events.push(`tile ${z}/${x}/${y}`);
+        if (firstTile) {
+          firstTile = false;
+          await gate; // occupy the single production slot
+        }
+        return originalGetTile.call(this, z, x, y, scheme);
+      },
+    );
+    const originalGetMetadata = ShardedPMTilesSource.prototype.getMetadataResource;
+    vi.spyOn(ShardedPMTilesSource.prototype, 'getMetadataResource').mockImplementation(
+      async function (this: ShardedPMTilesSource, path: string) {
+        events.push(`meta ${path}`);
+        return originalGetMetadata.call(this, path);
+      },
+    );
+
+    const router = new PMTilesSwRouter({
+      fetchImpl: rangeFetchMock(schedulerArchive()) as unknown as typeof fetch,
+      maxConcurrentRequests: 1,
+      datasets: { data: dataset },
+    });
+    const url = (p: string) => `http://localhost/__pmtiles__/data/${p}`;
+
+    const pDeepFirst = router.handleRequest(new Request(url('2/1/1.png'))); // starts, blocks
+    const pDeepQueued = router.handleRequest(new Request(url('2/0/0.png'))); // tier 2, level 2
+    const pShallow = router.handleRequest(new Request(url('0/0/0.png'))); // tier 2, level 0
+    const pMeta = router.handleRequest(new Request(url('layer.json'))); // tier 0
+
+    await flushRouter();
+    // Only the first production started; the rest are queued behind it.
+    expect(events).toEqual(['tile 2/1/1']);
+
+    releaseFirst();
+    const responses = await Promise.all([pDeepFirst, pDeepQueued, pShallow, pMeta]);
+    expect(responses.map((r) => r.status)).toEqual([200, 200, 200, 200]);
+    // After the slot frees: metadata (tier 0) first, then the coarse
+    // level-0 tile, then the queued deep level-2 tile (FIFO within class).
+    expect(events).toEqual(['tile 2/1/1', 'meta layer.json', 'tile 0/0/0', 'tile 2/0/0']);
+  });
+
+  it('with maxConcurrentRequests 0 the queue is bypassed (arrival order)', async () => {
+    const events: string[] = [];
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const originalGetTile = ShardedPMTilesSource.prototype.getTile;
+    let firstTile = true;
+    vi.spyOn(ShardedPMTilesSource.prototype, 'getTile').mockImplementation(
+      async function (this: ShardedPMTilesSource, z: number, x: number, y: number, scheme: any) {
+        events.push(`tile ${z}/${x}/${y}`);
+        if (firstTile) {
+          firstTile = false;
+          await gate;
+        }
+        return originalGetTile.call(this, z, x, y, scheme);
+      },
+    );
+
+    const router = new PMTilesSwRouter({
+      fetchImpl: rangeFetchMock(schedulerArchive()) as unknown as typeof fetch,
+      maxConcurrentRequests: 0,
+      datasets: { data: dataset },
+    });
+    const url = (p: string) => `http://localhost/__pmtiles__/data/${p}`;
+    const p1 = router.handleRequest(new Request(url('2/1/1.png')));
+    const p2 = router.handleRequest(new Request(url('2/0/0.png')));
+
+    await flushRouter();
+    // Unlimited: the second production starts immediately despite the first blocking.
+    expect(events).toEqual(['tile 2/1/1', 'tile 2/0/0']);
+
+    releaseFirst();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
   });
 });

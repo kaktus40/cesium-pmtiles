@@ -18,7 +18,11 @@
  * alike — are cached per alias+resource (`fullResponseCacheSize`,
  * default 128), so Cesium re-loading a tileset does not re-resolve,
  * re-serialise, or re-fetch them through the worker; re-registering a
- * dataset drops its entries. (An earlier separate metadata-body cache
+ * dataset drops its entries. Productions additionally pass through a
+ * bounded priority queue (`maxConcurrentRequests`, default 16, prop.
+ * 11): metadata and coarse tiles jump ahead of queued deep tiles
+ * instead of waiting behind a whole burst in arrival order.
+ * (An earlier separate metadata-body cache
  * was folded into the full-response cache; the `metadataCacheSize`
  * option is accepted for compatibility but no longer has an effect.)
  *
@@ -79,6 +83,21 @@ export interface PMTilesSwOptions {
    * Re-registering a dataset drops its entries.
    */
   fullResponseCacheSize?: number;
+  /**
+   * Maximum tile/metadata productions running concurrently inside the
+   * router (default: 16; `0` disables the queue — unlimited, arrival
+   * order). Excess requests wait in a priority queue (see
+   * {@link classifySwRequestPriority}): metadata first, then coarse
+   * tiles before deep ones, FIFO within a class. Cesium's page-side
+   * `RequestScheduler` already caps in-flight requests per server, so
+   * in practice the queue only reorders bursts (tileset traversal +
+   * terrain + imagery combined); it exists so a metadata or parent
+   * tile submitted after a burst of deep tiles is not stuck behind
+   * all of them. Trade-off: queued requests wait for a slot, so on
+   * very slow links a burst can take longer wall-clock to drain —
+   * set `0` to restore pure arrival-order behaviour.
+   */
+  maxConcurrentRequests?: number;
 }
 
 const TILE_REGEX = /^(\d+)\/(\d+)\/(\d+)\.(terrain|webp|png|jpe?g|glb|pbf|mvt)$/i;
@@ -102,6 +121,39 @@ interface CachedFullResponse {
   contentType: string;
   /** Optional ETag to echo back to the client. */
   etag?: string;
+}
+
+/**
+ * Priority class of one router request, used by the production queue
+ * (see `maxConcurrentRequests`). Lower `tier` runs first; within a
+ * tier, lower `level` (coarser zoom) runs first, then FIFO.
+ */
+export interface SwRequestPriority {
+  /** 0 = metadata/subtileset (blocking), 1 = terrain/GLB tiles, 2 = imagery/vector tiles. */
+  tier: number;
+  /** Tile zoom level for tile paths; 0 for metadata. */
+  level: number;
+}
+
+/**
+ * Classify a resource path (`layer.json`, `sub/a.json`, `2/1/1.webp`, …)
+ * into its {@link SwRequestPriority}. Pure and exported for tests and
+ * diagnostics; the router calls it for every queued production.
+ */
+export function classifySwRequestPriority(resourcePath: string): SwRequestPriority {
+  const tileMatch = TILE_REGEX.exec(resourcePath);
+  if (!tileMatch) return { tier: 0, level: 0 };
+  const ext = tileMatch[4]!.toLowerCase();
+  const tier = ext === 'terrain' || ext === 'glb' ? 1 : 2;
+  return { tier, level: Number(tileMatch[1]) };
+}
+
+/** One queued production in the router's priority queue. */
+interface QueuedProduction {
+  tier: number;
+  level: number;
+  seq: number;
+  start: () => void;
 }
 
 function normalizeFormat(ext: string): TileFormat {
@@ -128,6 +180,14 @@ export class PMTilesSwRouter {
   private readonly decompressedCache: PromiseLruCache<ArrayBuffer>;
   /** Complete HTTP responses by `${alias}:${resourcePath}` (body + content type + etag). */
   private readonly fullResponseCache: PromiseLruCache<CachedFullResponse | null>;
+  /** Concurrency cap for productions (`0` = unlimited); see `maxConcurrentRequests`. */
+  private readonly maxConcurrentRequests: number;
+  /** Productions currently running (never exceeds the cap when capped). */
+  private activeProductions = 0;
+  /** Waiting productions, kept sorted by (tier, level, arrival). */
+  private readonly productionQueue: QueuedProduction[] = [];
+  /** Monotonic arrival counter making the queue tie-break stable (FIFO). */
+  private productionSeq = 0;
 
   constructor(options: PMTilesSwOptions = {}) {
     this.prefix = options.prefix ?? '/__pmtiles__/';
@@ -137,6 +197,10 @@ export class PMTilesSwRouter {
     );
     this.fullResponseCache = new PromiseLruCache<CachedFullResponse | null>(
       Math.max(0, options.fullResponseCacheSize ?? 128),
+    );
+    this.maxConcurrentRequests = Math.max(
+      0,
+      Math.floor(options.maxConcurrentRequests ?? 16) || 0,
     );
     if (options.datasets) {
       this.registerDatasets(options.datasets);
@@ -178,6 +242,57 @@ export class PMTilesSwRouter {
     }
   }
 
+  /**
+   * Run one response production through the priority/concurrency queue
+   * (prop. 11): with the cap reached, the task waits until a slot frees,
+   * ordered by {@link classifySwRequestPriority} (metadata and coarse
+   * tiles jump ahead of queued deep tiles; FIFO within a class). With
+   * `maxConcurrentRequests: 0` the task runs immediately. Concurrent
+   * duplicates never reach here twice — the full-response cache above
+   * coalesces them onto one producer promise.
+   */
+  private scheduleProduction<T>(resourcePath: string, task: () => Promise<T>): Promise<T> {
+    if (this.maxConcurrentRequests <= 0 || this.activeProductions < this.maxConcurrentRequests) {
+      return this.runProduction(task);
+    }
+    const { tier, level } = classifySwRequestPriority(resourcePath);
+    return new Promise<T>((resolvePromise, rejectPromise) => {
+      const item: QueuedProduction = {
+        tier,
+        level,
+        seq: this.productionSeq++,
+        start: () => {
+          void this.runProduction(task).then(resolvePromise, rejectPromise);
+        },
+      };
+      const idx = this.productionQueue.findIndex(
+        (q) => q.tier > tier || (q.tier === tier && q.level > level),
+      );
+      if (idx === -1) this.productionQueue.push(item);
+      else this.productionQueue.splice(idx, 0, item);
+    });
+  }
+
+  /** Execute a production now, freeing its slot (and draining the queue) on settle. */
+  private runProduction<T>(task: () => Promise<T>): Promise<T> {
+    this.activeProductions++;
+    return task().finally(() => {
+      this.activeProductions--;
+      this.drainProductionQueue();
+    });
+  }
+
+  /** Start queued productions (in priority order) while slots are free. */
+  private drainProductionQueue(): void {
+    while (
+      this.maxConcurrentRequests > 0 &&
+      this.activeProductions < this.maxConcurrentRequests &&
+      this.productionQueue.length > 0
+    ) {
+      this.productionQueue.shift()?.start();
+    }
+  }
+
   async handleRequest(request: Request): Promise<Response> {
     const parsed = new URL(request.url, 'http://localhost');
     const rel = parsed.pathname.slice(this.prefix.length);
@@ -203,7 +318,9 @@ export class PMTilesSwRouter {
       // `produceFullResponse` execution.
       const fullCacheKey = `${alias}:${resourcePath}`;
       const cached = await this.fullResponseCache.getOrLoad(fullCacheKey, () =>
-        this.produceFullResponse(alias, resourcePath, source, requestYScheme),
+        this.scheduleProduction(resourcePath, () =>
+          this.produceFullResponse(alias, resourcePath, source, requestYScheme),
+        ),
       );
       if (!cached) {
         return new Response(null, { status: 404 });

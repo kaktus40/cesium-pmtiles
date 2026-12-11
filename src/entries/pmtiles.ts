@@ -34,4 +34,10 @@ export * from '../cesium/quantized-mesh';
 export * from '../cesium/building-style';
 export * from '../cesium/offline-viewer';
 export * from '../cesium/tile-prefetch';
-export { PMTilesSwRouter, type PMTilesSwOptions, type SwDatasetConfig } from '../sw/pmtiles-sw-router';
+export {
+  classifySwRequestPriority,
+  PMTilesSwRouter,
+  type PMTilesSwOptions,
+  type SwDatasetConfig,
+  type SwRequestPriority,
+} from '../sw/pmtiles-sw-router';
