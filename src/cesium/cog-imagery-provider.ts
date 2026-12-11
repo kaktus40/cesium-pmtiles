@@ -32,76 +32,36 @@
  *     size still meeting the request resolution is streamed.
  *   - All three band COGs must share grid, extent and CRS (true for
  *     Sentinel-2 band COGs of one acquisition); mismatch is a hard error.
- *   - Phase 3+: with `cogWorkerDecoder`/`cogWorkerUrl`, both metadata
- *     parsing and internal tile decompression run in a Web Worker
- *     (`core/cog-worker.ts`); results return transferable. Without a
- *     worker the same code paths run on the main thread.
+ *   - Phase 3+: with `cogWorkerDecoder`/`cogWorkerUrl` metadata parsing
+ *     and tile decode run in a Web Worker (`core/cog-worker.ts`,
+ *     optionally a multi-worker pool); `composeInWorker` (default on
+ *     with a worker) also moves the per-pixel resampling there (`rgba`
+ *     jobs) with per-tile local fallback, and final RGBA tiles are
+ *     cached (`tileCacheMaxEntries`) so Cesium revisits skip both.
+ *     Optional same-level neighbour prefetch: `prefetchNeighbors`.
  */
 
 import { readCogMetadata } from '../core/cog-decoder';
 import {
   getCogCrs,
   getCogLonLatBounds,
+  insetBoundsDegrees,
   selectOverviewByNativePixelSize,
 } from '../core/cog-geo';
-import { projectLonLat } from '../core/cog-projection';
 import { TiffMetadata } from '../core/cog-types';
-import { CogWorkerDecoder, createCogWorkerDecoder } from '../core/cog-worker';
+import { PromiseLruCache } from '../core/promise-lru-cache';
+import { CogWorkerDecoderLike } from '../core/cog-worker';
+import { createCogWorkerDecoderForUrl } from '../core/cog-worker-pool';
 import { RangeFetcher } from '../core/range-fetcher';
 import {
   CogTileSampleCache,
   RasterSourceSpec,
   composeRasterTile,
+  computeTileNativeCoords,
   loadSourceTiles,
   prepareRasterSource,
 } from './cog-rasterizer';
-
-/**
- * Inward epsilon (degrees, ~1.1 cm) applied to every edge of the Cesium
- * coverage rectangle. CesiumJS crashes in
- * `ImageryLayer._createTileImagerySkeletons` when a provider edge lies
- * *exactly* on a terrain tile boundary (classic case: an EPSG:4326 COG
- * starting at latitude 0 — the equator is always a GeographicTilingScheme
- * tile boundary): for the terrain tile on the other side, Cesium clamps
- * the imagery rectangle to a degenerate line, the subsequent
- * `Rectangle.intersection` returns `undefined`, and
- * `WebMercatorTilingScheme.rectangleToNativeRectangle(undefined)` throws
- * `Cannot read properties of undefined (reading 'west')`, halting
- * rendering. Counterexample: `test_webp.tif` spans lon 0..64 / lat 0..64
- * and crashed the demo viewer exactly this way. Insetting each edge by
- * a negligible epsilon keeps every clamped intersection one tile-row /
- * one tile-column inside the provider extent, so intersections stay
- * non-degenerate. Pixel mapping still uses the exact COG bounds
- * (`_rectangleDegrees`/`fallbackBounds`), so no imagery is lost beyond
- * this ~1 cm rim.
- */
-const RECTANGLE_EDGE_EPSILON_DEGREES = 1e-7;
-
-/** Bounds in degrees (west/south/east/north), the working unit for extents before conversion to Cesium radians. */
-interface BoundsDegrees {
-  west: number;
-  south: number;
-  east: number;
-  north: number;
-}
-
-/**
- * Return `bounds` shrunk inward by `RECTANGLE_EDGE_EPSILON_DEGREES` on
- * each side (less for tiny extents, capped at a quarter of the smaller
- * dimension so the rectangle never inverts).
- */
-function insetBoundsDegrees(bounds: BoundsDegrees): BoundsDegrees {
-  const width = bounds.east - bounds.west;
-  const height = bounds.north - bounds.south;
-  const epsX = width > 0 ? Math.min(RECTANGLE_EDGE_EPSILON_DEGREES, width / 4) : 0;
-  const epsY = height > 0 ? Math.min(RECTANGLE_EDGE_EPSILON_DEGREES, height / 4) : 0;
-  return {
-    west: bounds.west + epsX,
-    south: bounds.south + epsY,
-    east: bounds.east - epsX,
-    north: bounds.north - epsY,
-  };
-}
+import { neighborTileCoords, scheduleTilePrefetch, tileGridBounds } from './tile-prefetch';
 
 /**
  * Options for constructing a CogImageryProvider. Provide either `url`
@@ -137,49 +97,45 @@ export interface CogImageryProviderOptions {
   /** Optional rectangle to clamp imagery (west, south, east, north in degrees). */
   rectangle?: { west: number; south: number; east: number; north: number };
   /**
-   * Phase 3: decode internal COG tiles in a Web Worker instead of the main
-   * thread. Provide an existing decoder…
+   * Phase 3: existing worker decoder (`CogWorkerDecoder` or
+   * `CogWorkerPool` — both {@link CogWorkerDecoderLike}).
    */
-  cogWorkerDecoder?: CogWorkerDecoder;
+  cogWorkerDecoder?: CogWorkerDecoderLike;
   /**
-   * …or the URL of the built worker script (`dist/cog-worker.js`), from
-   * which a decoder (and worker) is created and owned by this provider.
-   * The worker fetches tiles itself (same CORS/Range requirements); results
-   * come back transferable (zero copy). `dispose()` terminates an
-   * internally created worker.
+   * …or the built worker script URL (`dist/cog-worker.js`); the provider
+   * owns the created worker(s) (same CORS/Range needs; zero-copy results).
    */
   cogWorkerUrl?: string | URL;
+  /**
+   * Workers created for `cogWorkerUrl` (default: 1; >1 spreads jobs over
+   * a `CogWorkerPool`, 2–4 suits typical cores). Ignored with `cogWorkerDecoder`.
+   */
+  cogWorkerPoolSize?: number;
+  /**
+   * Decode+resample fully in the worker (`rgba` jobs; default: on when a
+   * worker is configured), with per-tile local fallback on failure.
+   */
+  composeInWorker?: boolean;
+  /**
+   * Final RGBA tile cache size (default: 96; `0` disables), keyed by
+   * `(level, x, y)` — repeats skip decode+resample entirely.
+   */
+  tileCacheMaxEntries?: number;
+  /**
+   * Prefetch the 4 same-level neighbours after each tile (default:
+   * `false`); neighbours outside the coverage rectangle are skipped.
+   */
+  prefetchNeighbors?: boolean;
 }
 
 /**
  * Direct CesiumJS ImageryProvider backed by one COG, or by three
  * single-band COGs composed as natural colour.
  *
- * Usage examples:
- * ```ts
- * import { CogImageryProvider } from 'cesium-pmtiles';
- * import { RangeFetcher } from 'cesium-pmtiles/core';
- *
- * // Single imagery COG (any supported CRS, e.g. Sentinel-2 TCI in UTM):
- * const fetcher = new RangeFetcher();
- * const provider = new CogImageryProvider({
- *   url: './data/ortho.cog.tif',
- *   cesium: Cesium,
- *   rangeFetcher: fetcher,
- * });
- *
- * // Sentinel-2 natural colour from separate bands (reflectance x10000,
- * // stretched so reflectance 0.3 renders as white):
- * const s2 = new CogImageryProvider({
- *   redUrl: 'https://…/S2B_…/B04.tif',
- *   greenUrl: 'https://…/S2B_…/B03.tif',
- *   blueUrl: 'https://…/S2B_…/B02.tif',
- *   uint16StretchMax: 3000,
- *   cesium: Cesium,
- *   rangeFetcher: fetcher,
- * });
- * viewer.imageryLayers.addImageryProvider(s2);
- * ```
+ * Usage: `new CogImageryProvider({ url, cesium, rangeFetcher })` for a
+ * single COG, or `{ redUrl, greenUrl, blueUrl, uint16StretchMax: 3000 }`
+ * for Sentinel-2 natural colour from separate reflectance bands
+ * (reflectance ×10000, 0.3 renders white). Full examples: User Guide §6.
  */
 export class CogImageryProvider {
   /** Primary COG URL (the single COG, or the red band in bands mode). */
@@ -199,25 +155,15 @@ export class CogImageryProvider {
   readonly tileWidth: number;
   readonly tileHeight: number;
   /**
-   * Coverage rectangle as a `Cesium.Rectangle` (radians) — **required by
-   * Cesium** (ImageryLayer intersects it with tile rectangles). Defaults to
-   * the full WebMercator scheme rectangle, then tightens to the COG's
-   * lon/lat bounds once metadata is loaded (unless the user supplied an
-   * explicit `rectangle` option, in degrees). Either way the exposed
-   * rectangle is inset by ~1e-7 degrees per edge: an edge exactly on a
-   * terrain tile boundary (e.g. south = 0) makes Cesium compute a
-   * degenerate (zero-area) intersection for the neighbouring terrain
-   * tile and crash while rendering — see `RECTANGLE_EDGE_EPSILON_DEGREES`.
+   * Coverage rectangle (`Cesium.Rectangle`, radians) — **required by
+   * Cesium**. Tightens to the COG bounds after metadata load (unless a
+   * `rectangle` option was supplied) and is always inset by ~1e-7°
+   * per edge — see `RECTANGLE_EDGE_EPSILON_DEGREES` in `core/cog-geo.ts`.
    */
   rectangle: any;
   /** User-supplied fallback extent in degrees, for pixel mapping only. */
-  private readonly _rectangleDegrees:
-    | { west: number; south: number; east: number; north: number }
-    | undefined;
-  /**
-   * WebMercator tiling scheme — **required by Cesium**: `ImageryLayer`
-   * creation calls `provider.tilingScheme.tileXYToRectangle(...)`.
-   */
+  private readonly _rectangleDegrees: { west: number; south: number; east: number; north: number } | undefined;
+  /** WebMercator tiling scheme — **required by Cesium** (`tileXYToRectangle`). */
   readonly tilingScheme: any;
   readonly hasAlphaChannel = true;
   readonly errorEvent: any;
@@ -229,8 +175,13 @@ export class CogImageryProvider {
   private _initialized = false;
   private readonly _tileCache: CogTileSampleCache;
   /** Off-main-thread tile decoder when Phase 3 worker mode is enabled. */
-  readonly workerDecoder?: CogWorkerDecoder;
+  readonly workerDecoder?: CogWorkerDecoderLike;
   private readonly _ownsWorkerDecoder: boolean;
+  /** Run decode+resample in the worker (`rgba` jobs) when true. */
+  private readonly _composeInWorker: boolean;
+  private readonly _prefetchNeighbors: boolean;
+  /** Final RGBA tiles by `${level}/${x}/${y}`; failures self-evict. */
+  private readonly _rgbaCache: PromiseLruCache<Uint8ClampedArray<ArrayBuffer>>;
 
   constructor(options: CogImageryProviderOptions) {
     const hasBands =
@@ -285,8 +236,12 @@ export class CogImageryProvider {
     this.workerDecoder =
       options.cogWorkerDecoder ??
       (options.cogWorkerUrl !== undefined
-        ? createCogWorkerDecoder(options.cogWorkerUrl)
+        ? createCogWorkerDecoderForUrl(options.cogWorkerUrl, options.cogWorkerPoolSize ?? 1)
         : undefined);
+    this._composeInWorker =
+      options.composeInWorker ?? this.workerDecoder !== undefined;
+    this._prefetchNeighbors = options.prefetchNeighbors ?? false;
+    this._rgbaCache = new PromiseLruCache(Math.max(0, options.tileCacheMaxEntries ?? 96));
     const decoder = this.workerDecoder;
     this._tileCache = new CogTileSampleCache(
       this.rangeFetcher,
@@ -406,6 +361,7 @@ export class CogImageryProvider {
    * belongs to the caller. Safe to call when no worker is configured.
    */
   dispose(): void {
+    this._rgbaCache.clear();
     if (this._ownsWorkerDecoder) {
       this.workerDecoder?.dispose();
     }
@@ -450,54 +406,32 @@ export class CogImageryProvider {
   }
 
   /**
-   * Request one Cesium imagery tile: reproject its pixels into the COG's
-   * native CRS, stream the overlapping COG overview tiles via Range
-   * (cached), and return the resampled ImageBitmap.
+   * Produce one tile's final RGBA bytes (uncached core of
+   * `requestImage`): reproject the tile's pixels into the COG's native
+   * CRS, stream the overlapping COG overview tiles via Range, and
+   * resample them — in the worker when configured (`rgba` job), else
+   * locally. Metadata must be loaded (`_initialized`) by the caller.
+   *
+   * @returns RGBA bytes, `tileWidth * tileHeight * 4` long.
    */
-  async requestImage(
+  private async loadRgbaTile(
     x: number,
     y: number,
     level: number,
-  ): Promise<ImageBitmap | undefined> {
-    if (!this._initialized) {
-      await this.readyPromise;
-    }
-    const primary = this._metadata;
-    if (!primary) {
-      console.warn('CogImageryProvider: COG metadata not yet loaded');
-      return undefined;
-    }
+  ): Promise<Uint8ClampedArray<ArrayBuffer>> {
+    const primary = this._metadata as TiffMetadata;
     const crs = getCogCrs(primary);
     const extent = this.tileExtent(x, y, level);
     const tw = this.tileWidth;
     const th = this.tileHeight;
 
-    // Per-pixel native coordinates: longitude is linear across a
-    // WebMercator tile; latitude is linear in Mercator Y per row.
-    const mercY = (latDeg: number) =>
-      Math.log(Math.tan(Math.PI / 4 + (latDeg * Math.PI) / 360));
-    const mercNorth = mercY(extent.north);
-    const mercSouth = mercY(extent.south);
-    const nativeCoords = new Float32Array(tw * th * 2);
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (let row = 0; row < th; row++) {
-      const my = mercNorth + ((row + 0.5) / th) * (mercSouth - mercNorth);
-      const lat = ((2 * Math.atan(Math.exp(my)) - Math.PI / 2) * 180) / Math.PI;
-      for (let col = 0; col < tw; col++) {
-        const lon = extent.west + ((col + 0.5) / tw) * (extent.east - extent.west);
-        const native = projectLonLat(crs, lon, lat);
-        const i = (row * tw + col) * 2;
-        nativeCoords[i] = native.x;
-        nativeCoords[i + 1] = native.y;
-        if (native.x < minX) minX = native.x;
-        if (native.x > maxX) maxX = native.x;
-        if (native.y < minY) minY = native.y;
-        if (native.y > maxY) maxY = native.y;
-      }
-    }
+    const { nativeCoords, bbox } = computeTileNativeCoords({
+      crs,
+      extent,
+      outputWidth: tw,
+      outputHeight: th,
+    });
+    const { minX, minY, maxX, maxY } = bbox;
 
     const centerLatRad = (((extent.south + extent.north) / 2) * Math.PI) / 180;
     const target = this.targetPixelSize(crs.kind, level, centerLatRad);
@@ -527,8 +461,29 @@ export class CogImageryProvider {
               fallbackBounds,
             },
           ];
-    const sources = specs.map((s) => prepareRasterSource(s));
 
+    // Phase 3 fast path: worker decodes + resamples, returns final
+    // RGBA. Any failure (stale worker script, decode error) falls back
+    // to the local path below for this tile only.
+    if (this.workerDecoder && this._composeInWorker) {
+      try {
+        return await this.workerDecoder.composeRgba({
+          sources: specs,
+          mode: this.mode,
+          nativeCoords,
+          outputWidth: tw,
+          outputHeight: th,
+          uint16StretchMax: this.uint16StretchMax,
+        });
+      } catch (err) {
+        console.warn(
+          'CogImageryProvider: worker RGBA compose failed, falling back to main-thread compose:',
+          err,
+        );
+      }
+    }
+
+    const sources = specs.map((s) => prepareRasterSource(s));
     try {
       await Promise.all(
         sources.map((s) => loadSourceTiles(this._tileCache, s, { minX, minY, maxX, maxY })),
@@ -539,7 +494,7 @@ export class CogImageryProvider {
       console.warn('CogImageryProvider: some COG tiles failed to load:', err);
     }
 
-    const rgba = composeRasterTile({
+    return composeRasterTile({
       sources,
       mode: this.mode,
       nativeCoords,
@@ -547,6 +502,77 @@ export class CogImageryProvider {
       outputHeight: th,
       uint16StretchMax: this.uint16StretchMax,
     });
-    return createImageBitmap(new ImageData(rgba, tw, th));
+  }
+
+  /**
+   * Final-RGBA cache front-end: repeat requests for `(x, y, level)`
+   * resolve to the same byte promise (hits refresh LRU recency,
+   * failures self-evict). With `tileCacheMaxEntries: 0` every call
+   * loads directly.
+   */
+  private getRgbaTile(
+    x: number,
+    y: number,
+    level: number,
+  ): Promise<Uint8ClampedArray<ArrayBuffer>> {
+    return this._rgbaCache.getOrLoad(`${level}/${x}/${y}`, () =>
+      this.loadRgbaTile(x, y, level),
+    );
+  }
+
+  /**
+   * Warm same-level neighbours of a served tile (opt-in). Neighbours
+   * whose extent does not intersect the coverage rectangle are skipped
+   * — they would only compose transparent pixels.
+   */
+  private scheduleNeighborPrefetch(x: number, y: number, level: number): void {
+    if (!this._prefetchNeighbors) return;
+    if (level < this.minimumLevel || level > this.maximumLevel) return;
+    const rad2deg = 180 / Math.PI;
+    const rect = this.rectangle;
+    const coverage = {
+      west: rect.west * rad2deg,
+      south: rect.south * rad2deg,
+      east: rect.east * rad2deg,
+      north: rect.north * rad2deg,
+    };
+    const bounds = tileGridBounds(this.tilingScheme, level, 'web-mercator');
+    const coords = neighborTileCoords(x, y, level, bounds).filter((c) => {
+      const e = this.tileExtent(c.x, c.y, c.level);
+      return (
+        e.west < coverage.east &&
+        e.east > coverage.west &&
+        e.south < coverage.north &&
+        e.north > coverage.south
+      );
+    });
+    scheduleTilePrefetch(coords, (px, py, plevel) => this.getRgbaTile(px, py, plevel));
+  }
+
+  /**
+   * Request one Cesium imagery tile: serve its final RGBA bytes from
+   * the tile cache when warm (or decode+resample them, possibly in a
+   * worker), wrap a copy in an `ImageBitmap`, and return it. The copy
+   * keeps the cached bytes immutable whatever Cesium does with the
+   * bitmap.
+   */
+  async requestImage(
+    x: number,
+    y: number,
+    level: number,
+  ): Promise<ImageBitmap | undefined> {
+    if (!this._initialized) {
+      await this.readyPromise;
+    }
+    if (!this._metadata) {
+      console.warn('CogImageryProvider: COG metadata not yet loaded');
+      return undefined;
+    }
+    const rgba = await this.getRgbaTile(x, y, level);
+    const copy = new Uint8ClampedArray(rgba.length);
+    copy.set(rgba);
+    const bitmap = await createImageBitmap(new ImageData(copy, this.tileWidth, this.tileHeight));
+    this.scheduleNeighborPrefetch(x, y, level);
+    return bitmap;
   }
 }

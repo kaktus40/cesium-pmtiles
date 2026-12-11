@@ -52,13 +52,21 @@
  *     `tileCacheMaxEntries`) and a Cesium tile's covering COG tiles are
  *     decoded in parallel, so panning/zooming across neighbouring Cesium
  *     tiles reuses already-decoded heights instead of re-fetching them.
+ *   - Optional same-level neighbour prefetch (`prefetchNeighbors`,
+ *     default off) warms that height cache for axis-aligned pans; with
+ *     a worker pool (`cogWorkerPoolSize`) decodes run in parallel
+ *     across workers. Both are opt-in bandwidth/CPU trade-offs.
  */
 
+import { PromiseLruCache } from '../core/promise-lru-cache';
 import { RangeFetcher } from '../core/range-fetcher';
+import { sampleBilinearHeightGrid } from '../core/cog-rasterize';
 import { readCogMetadata, decodeCogTileFloat32 } from '../core/cog-decoder';
 import { cogExtentToPixels, getCogBounds, getCogCrs, selectOverview } from '../core/cog-geo';
 import { SampleFormat, TiffMetadata } from '../core/cog-types';
-import { CogWorkerDecoder, createCogWorkerDecoder } from '../core/cog-worker';
+import { CogWorkerDecoderLike } from '../core/cog-worker';
+import { createCogWorkerDecoderForUrl } from '../core/cog-worker-pool';
+import { neighborTileCoords, scheduleTilePrefetch, tileGridBounds } from './tile-prefetch';
 
 /**
  * Options for constructing a CogTerrainProvider.
@@ -86,15 +94,28 @@ export interface CogTerrainProviderOptions {
   credit?: string;
   /**
    * Phase 3: decode internal COG tiles in a Web Worker instead of the main
-   * thread. Provide an existing decoder…
+   * thread. Provide an existing decoder (`CogWorkerDecoder` or
+   * `CogWorkerPool` — both {@link CogWorkerDecoderLike})…
    */
-  cogWorkerDecoder?: CogWorkerDecoder;
+  cogWorkerDecoder?: CogWorkerDecoderLike;
   /**
    * …or the URL of the built worker script (`dist/cog-worker.js`), from
-   * which a decoder (and worker) is created and owned by this provider.
-   * `dispose()` terminates an internally created worker.
+   * which a decoder is created and owned by this provider.
+   * `dispose()` terminates internally created worker(s).
    */
   cogWorkerUrl?: string | URL;
+  /**
+   * Workers created for `cogWorkerUrl` (default: 1; >1 spreads decodes
+   * over a worker pool, 2–4 suits typical cores). Ignored when
+   * `cogWorkerDecoder` is supplied.
+   */
+  cogWorkerPoolSize?: number;
+  /**
+   * Prefetch the four same-level neighbour tiles after every served
+   * tile (default: `false`), warming the height cache for pans.
+   * Neighbours outside the DEM extent/availability are skipped.
+   */
+  prefetchNeighbors?: boolean;
   /**
    * Maximum number of decoded internal DEM tiles kept in the height cache
    * (default: 96; `0` disables caching). Neighbouring Cesium tiles usually
@@ -149,24 +170,21 @@ export class CogTerrainProvider {
   ready = false;
   readonly readyPromise: Promise<boolean>;
   /** Off-main-thread tile decoder when Phase 3 worker mode is enabled. */
-  readonly workerDecoder?: CogWorkerDecoder;
+  readonly workerDecoder?: CogWorkerDecoderLike;
   private readonly _ownsWorkerDecoder: boolean;
+  private readonly _prefetchNeighbors: boolean;
 
   private readonly minimumLevel: number;
   private maximumLevel: number;
-  /** Maximum decoded-tile cache entries (`0` = disabled). */
-  private readonly tileCacheMaxEntries: number;
   /**
-   * LRU cache of decoded internal DEM tiles, keyed by
-   * `${overviewLevel}#${tx},${ty}` (tile indices at that level). Values are
-   * promises so concurrent requests for the same tile coalesce into one
-   * decode; rejected promises evict themselves so a transient failure does
-   * not poison the tile forever.
+   * Decoded internal DEM tiles keyed by `${overviewLevel}#${tx},${ty}`.
+   * Concurrent requests coalesce; rejected decodes self-evict.
    */
-  private readonly _heightTileCache = new Map<
-    string,
-    Promise<{ width: number; height: number; heights: Float32Array }>
-  >();
+  private readonly _heightTileCache: PromiseLruCache<{
+    width: number;
+    height: number;
+    heights: Float32Array;
+  }>;
   private _metadata: TiffMetadata | null = null;
   private _bounds: { west: number; south: number; east: number; north: number } | undefined;
 
@@ -179,7 +197,7 @@ export class CogTerrainProvider {
     this.height = options.height ?? 65;
     this.minimumLevel = options.minimumLevel ?? 0;
     this.maximumLevel = options.maximumLevel ?? 18;
-    this.tileCacheMaxEntries = Math.max(0, options.tileCacheMaxEntries ?? 96);
+    this._heightTileCache = new PromiseLruCache(Math.max(0, options.tileCacheMaxEntries ?? 96));
     this.tilingScheme = new Cesium.GeographicTilingScheme();
     this.errorEvent = new Cesium.Event();
     this.credit = options.credit ? new Cesium.Credit(options.credit) : undefined;
@@ -187,8 +205,9 @@ export class CogTerrainProvider {
     this.workerDecoder =
       options.cogWorkerDecoder ??
       (options.cogWorkerUrl !== undefined
-        ? createCogWorkerDecoder(options.cogWorkerUrl)
+        ? createCogWorkerDecoderForUrl(options.cogWorkerUrl, options.cogWorkerPoolSize ?? 1)
         : undefined);
+    this._prefetchNeighbors = options.prefetchNeighbors ?? false;
     this.availability = new Cesium.TileAvailability(this.tilingScheme, 22);
 
     this.readyPromise = this.initialize();
@@ -304,6 +323,24 @@ export class CogTerrainProvider {
    *          intersect the COG extent (Cesium then falls back gracefully).
    */
   async requestTileGeometry(x: number, y: number, level: number): Promise<any> {
+    const result = await this.loadTileGeometry(x, y, level);
+    this.scheduleNeighborPrefetch(x, y, level);
+    return result;
+  }
+
+  /** Warm same-level neighbours (opt-in) through the height cache. */
+  private scheduleNeighborPrefetch(x: number, y: number, level: number): void {
+    if (!this._prefetchNeighbors) return;
+    if (level < this.minimumLevel || level > this.maximumLevel) return;
+    const bounds = tileGridBounds(this.tilingScheme, level, 'geographic');
+    const coords = neighborTileCoords(x, y, level, bounds).filter((c) =>
+      this.getTileDataAvailable(c.x, c.y, c.level),
+    );
+    scheduleTilePrefetch(coords, (px, py, plevel) => this.loadTileGeometry(px, py, plevel));
+  }
+
+  /** Uncached-on-entry geometry load (internal tiles still use the height cache). */
+  private async loadTileGeometry(x: number, y: number, level: number): Promise<any> {
     if (!this.ready) {
       await this.readyPromise;
     }
@@ -418,7 +455,7 @@ export class CogTerrainProvider {
       for (let col = 0; col < this.width; col++) {
         const lon = extent.west + ((extent.east - extent.west) * col) / (this.width - 1);
         const gx = (lon - origin.lon) / degreesPerPixelX - 0.5 - gridMinX;
-        const value = sampleBilinear(grid, gridW, gridH, gx, gy);
+        const value = sampleBilinearHeightGrid(grid, gridW, gridH, gx, gy);
         buffer[row * this.width + col] = value;
         if (Number.isFinite(value)) {
           if (value < minHeight) minHeight = value;
@@ -470,16 +507,7 @@ export class CogTerrainProvider {
       return Promise.reject(new Error('CogTerrainProvider: metadata not initialized.'));
     }
     const key = `${overview?.level ?? 0}#${tx},${ty}`;
-    if (this.tileCacheMaxEntries > 0) {
-      const cached = this._heightTileCache.get(key);
-      if (cached) {
-        // Refresh recency: re-insert at the Map's tail (most-recent end).
-        this._heightTileCache.delete(key);
-        this._heightTileCache.set(key, cached);
-        return cached;
-      }
-    }
-    const promise = (async () => {
+    return this._heightTileCache.getOrLoad(key, async () => {
       const decoded = this.workerDecoder
         ? await this.workerDecoder.decodeFloat32(
             this.url,
@@ -497,21 +525,7 @@ export class CogTerrainProvider {
             overview,
           );
       return { width: decoded.width, height: decoded.height, heights: decoded.heights };
-    })();
-    if (this.tileCacheMaxEntries > 0) {
-      // Evict on failure (a later request must retry, not replay), and
-      // bound the cache by evicting least-recently-used entries.
-      promise.catch(() => {
-        if (this._heightTileCache.get(key) === promise) this._heightTileCache.delete(key);
-      });
-      this._heightTileCache.set(key, promise);
-      while (this._heightTileCache.size > this.tileCacheMaxEntries) {
-        const oldest = this._heightTileCache.keys().next().value;
-        if (oldest === undefined || oldest === key) break;
-        this._heightTileCache.delete(oldest);
-      }
-    }
-    return promise;
+    });
   }
 
   /**
@@ -528,46 +542,3 @@ export class CogTerrainProvider {
   }
 }
 
-/**
- * Bilinearly sample a row-major height grid at fractional pixel-centre
- * coordinates `(gx, gy)`. Neighbours that are missing (NaN) are excluded and
- * the weights renormalised; returns NaN when no valid neighbour exists.
- *
- * @param grid — row-major samples (NaN = missing).
- * @param gridWidth — grid width in pixels.
- * @param gridHeight — grid height in pixels.
- * @param gx — X in pixel-centre coordinates (0 = centre of leftmost pixel).
- * @param gy — Y in pixel-centre coordinates (0 = centre of topmost pixel).
- */
-function sampleBilinear(
-  grid: Float32Array,
-  gridWidth: number,
-  gridHeight: number,
-  gx: number,
-  gy: number,
-): number {
-  const x0 = Math.max(0, Math.min(gridWidth - 1, Math.floor(gx)));
-  const y0 = Math.max(0, Math.min(gridHeight - 1, Math.floor(gy)));
-  const x1 = Math.min(gridWidth - 1, x0 + 1);
-  const y1 = Math.min(gridHeight - 1, y0 + 1);
-  const fx = Math.max(0, Math.min(1, gx - x0));
-  const fy = Math.max(0, Math.min(1, gy - y0));
-
-  let sum = 0;
-  let weightSum = 0;
-  const corners: Array<[number, number, number]> = [
-    [x0, y0, (1 - fx) * (1 - fy)],
-    [x1, y0, fx * (1 - fy)],
-    [x0, y1, (1 - fx) * fy],
-    [x1, y1, fx * fy],
-  ];
-  for (const [cx, cy, weight] of corners) {
-    if (weight === 0) continue;
-    const value = grid[cy * gridWidth + cx] ?? Number.NaN;
-    if (Number.isFinite(value)) {
-      sum += value * weight;
-      weightSum += weight;
-    }
-  }
-  return weightSum > 0 ? sum / weightSum : Number.NaN;
-}

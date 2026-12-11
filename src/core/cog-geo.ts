@@ -209,3 +209,49 @@ export function cogExtentToPixels(
     maxY: ((rect.north - clampedSouth) / (rect.north - rect.south)) * imgHeight,
   };
 }
+
+/**
+ * Inward epsilon (degrees, ~1.1 cm) applied to every edge of a Cesium
+ * coverage rectangle. CesiumJS crashes in
+ * `ImageryLayer._createTileImagerySkeletons` when a provider edge lies
+ * *exactly* on a terrain tile boundary (classic case: an EPSG:4326 COG
+ * starting at latitude 0 — the equator is always a GeographicTilingScheme
+ * tile boundary): for the terrain tile on the other side, Cesium clamps
+ * the imagery rectangle to a degenerate line, the subsequent
+ * `Rectangle.intersection` returns `undefined`, and
+ * `WebMercatorTilingScheme.rectangleToNativeRectangle(undefined)` throws
+ * `Cannot read properties of undefined (reading 'west')`, halting
+ * rendering. Counterexample: `test_webp.tif` spans lon 0..64 / lat 0..64
+ * and crashed the demo viewer exactly this way. Insetting each edge by
+ * a negligible epsilon keeps every clamped intersection one tile-row /
+ * one tile-column inside the provider extent, so intersections stay
+ * non-degenerate. Pixel mapping uses the exact COG bounds, so no
+ * imagery is lost beyond this ~1 cm rim.
+ */
+export const RECTANGLE_EDGE_EPSILON_DEGREES = 1e-7;
+
+/**
+ * Return `bounds` shrunk inward by {@link RECTANGLE_EDGE_EPSILON_DEGREES}
+ * on each side (less for tiny extents, capped at a quarter of the smaller
+ * dimension so the rectangle never inverts).
+ *
+ * @param bounds — west/south/east/north in degrees.
+ * @returns the inset bounds, same units.
+ */
+export function insetBoundsDegrees(bounds: {
+  west: number;
+  south: number;
+  east: number;
+  north: number;
+}): { west: number; south: number; east: number; north: number } {
+  const width = bounds.east - bounds.west;
+  const height = bounds.north - bounds.south;
+  const epsX = width > 0 ? Math.min(RECTANGLE_EDGE_EPSILON_DEGREES, width / 4) : 0;
+  const epsY = height > 0 ? Math.min(RECTANGLE_EDGE_EPSILON_DEGREES, height / 4) : 0;
+  return {
+    west: bounds.west + epsX,
+    south: bounds.south + epsY,
+    east: bounds.east - epsX,
+    north: bounds.north - epsY,
+  };
+}
