@@ -49,6 +49,7 @@ import {
   selectOverviewByNativePixelSize,
 } from '../core/cog-geo';
 import { TiffMetadata } from '../core/cog-types';
+import { NativeCoordsCache } from '../core/native-coords-cache';
 import { PromiseLruCache } from '../core/promise-lru-cache';
 import { CogWorkerDecoderLike } from '../core/cog-worker';
 import { createCogWorkerDecoderForUrl } from '../core/cog-worker-pool';
@@ -122,6 +123,14 @@ export interface CogImageryProviderOptions {
    */
   tileCacheMaxEntries?: number;
   /**
+   * Maximum native-coordinate computations cached per provider
+   * (default: 256; `0` disables). Keyed by `${level}/${x}/${y}`: revisiting
+   * a Cesium tile skips the O(width × height) lon/lat → native CRS
+   * projection loop entirely. Each entry holds `2 * width * height`
+   * Float32 values, so lower this on memory-constrained clients.
+   */
+  nativeCoordsCacheMaxEntries?: number;
+  /**
    * Prefetch the 4 same-level neighbours after each tile (default:
    * `false`); neighbours outside the coverage rectangle are skipped.
    */
@@ -182,6 +191,8 @@ export class CogImageryProvider {
   private readonly _prefetchNeighbors: boolean;
   /** Final RGBA tiles by `${level}/${x}/${y}`; failures self-evict. */
   private readonly _rgbaCache: PromiseLruCache<Uint8ClampedArray<ArrayBuffer>>;
+  /** Native-coordinate computations by `${level}/${x}/${y}` (skips reprojection on revisits). */
+  private readonly _nativeCoordsCache: NativeCoordsCache;
 
   constructor(options: CogImageryProviderOptions) {
     const hasBands =
@@ -242,6 +253,9 @@ export class CogImageryProvider {
       options.composeInWorker ?? this.workerDecoder !== undefined;
     this._prefetchNeighbors = options.prefetchNeighbors ?? false;
     this._rgbaCache = new PromiseLruCache(Math.max(0, options.tileCacheMaxEntries ?? 96));
+    this._nativeCoordsCache = new NativeCoordsCache({
+      maxEntries: options.nativeCoordsCacheMaxEntries ?? 256,
+    });
     const decoder = this.workerDecoder;
     this._tileCache = new CogTileSampleCache(
       this.rangeFetcher,
@@ -425,13 +439,36 @@ export class CogImageryProvider {
     const tw = this.tileWidth;
     const th = this.tileHeight;
 
-    const { nativeCoords, bbox } = computeTileNativeCoords({
-      crs,
-      extent,
-      outputWidth: tw,
-      outputHeight: th,
-    });
-    const { minX, minY, maxX, maxY } = bbox;
+    const nativeCoordKey = `${level}/${x}/${y}`;
+    let nativeCoords: Float32Array;
+    let minX: number;
+    let minY: number;
+    let maxX: number;
+    let maxY: number;
+    const cachedNativeCoords = this._nativeCoordsCache.get(nativeCoordKey);
+    if (cachedNativeCoords) {
+      nativeCoords = cachedNativeCoords.nativeCoords;
+      minX = cachedNativeCoords.bbox.minX;
+      minY = cachedNativeCoords.bbox.minY;
+      maxX = cachedNativeCoords.bbox.maxX;
+      maxY = cachedNativeCoords.bbox.maxY;
+    } else {
+      const { nativeCoords: computedCoords, bbox } = computeTileNativeCoords({
+        crs,
+        extent,
+        outputWidth: tw,
+        outputHeight: th,
+      });
+      nativeCoords = computedCoords;
+      minX = bbox.minX;
+      minY = bbox.minY;
+      maxX = bbox.maxX;
+      maxY = bbox.maxY;
+      this._nativeCoordsCache.set(nativeCoordKey, {
+        nativeCoords,
+        bbox: { minX, minY, maxX, maxY },
+      });
+    }
 
     const centerLatRad = (((extent.south + extent.north) / 2) * Math.PI) / 180;
     const target = this.targetPixelSize(crs.kind, level, centerLatRad);

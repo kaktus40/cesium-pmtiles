@@ -30,4 +30,5 @@ export * from './cog-rasterize';
 export * from './cog-decoder';
 export * from './cog-metadata-cache';
 export * from './cog-worker';
+export * from './native-coords-cache';
 export * from './cog-worker-pool';
