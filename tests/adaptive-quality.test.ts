@@ -19,6 +19,12 @@ import { CogImageryProvider } from '../src/cesium/cog-imagery-provider';
 import { CogTerrainProvider } from '../src/cesium/cog-terrain-provider';
 import { CogRangeServer, startCogRangeServer } from './helpers/range-server';
 
+/** Typed view over host globals stubbed by these tests (absent in Node). */
+const stubbedGlobals = globalThis as unknown as {
+  ImageData?: unknown;
+  createImageBitmap?: unknown;
+};
+
 describe('AdaptiveQualityController policy', () => {
   it('starts at the initial maximum and only drops on slow loads', () => {
     const c = new AdaptiveQualityController({
@@ -242,19 +248,19 @@ describe('adaptive quality in the COG providers (simulated slow link)', () => {
     const centre = lonLatToTile((bounds.west + bounds.east) / 2, (bounds.south + bounds.north) / 2, LEVEL);
 
     // Browser pixel stubs (Node has no ImageData/createImageBitmap).
-    const savedImageData = (globalThis as any).ImageData;
-    const savedCreateImageBitmap = (globalThis as any).createImageBitmap;
-    (globalThis as any).ImageData = class {
+    const savedImageData = stubbedGlobals.ImageData;
+    const savedCreateImageBitmap = stubbedGlobals.createImageBitmap;
+    stubbedGlobals.ImageData = class {
       constructor(public readonly data: Uint8ClampedArray, public readonly width: number, public readonly height: number) {}
     };
-    (globalThis as any).createImageBitmap = async (img: any) => ({
+    stubbedGlobals.createImageBitmap = async (img: { width: number; height: number }) => ({
       width: img.width, height: img.height, close: () => undefined,
     });
     try {
       const clock = { now: 0 };
       const provider = new CogImageryProvider({
         url,
-        cesium: makeFakeImageryCesium(),
+        cesium: makeFakeImageryCesium() as unknown as typeof import('cesium'),
         rangeFetcher: slowLinkFetcher(new RangeFetcher(), clock, 250),
         maximumLevel: LEVEL,
         tileWidth: 16,
@@ -272,11 +278,12 @@ describe('adaptive quality in the COG providers (simulated slow link)', () => {
       // The bytes were composed for the capped ancestor tile.
       const shift = LEVEL - cap;
       const ancestorKey = `${cap}/${Math.floor(centre.x / 2 ** shift)}/${Math.floor(centre.y / 2 ** shift)}`;
-      expect((provider as any)._rgbaCache.get(ancestorKey)).toBeDefined();
-      expect((provider as any)._rgbaCache.get(`${LEVEL}/${centre.x}/${centre.y}`)).toBeUndefined();
+      const rgbaCache = (provider as unknown as { _rgbaCache: Map<string, unknown> })._rgbaCache;
+      expect(rgbaCache.get(ancestorKey)).toBeDefined();
+      expect(rgbaCache.get(`${LEVEL}/${centre.x}/${centre.y}`)).toBeUndefined();
     } finally {
-      (globalThis as any).ImageData = savedImageData;
-      (globalThis as any).createImageBitmap = savedCreateImageBitmap;
+      stubbedGlobals.ImageData = savedImageData;
+      stubbedGlobals.createImageBitmap = savedCreateImageBitmap;
     }
   });
 
@@ -285,7 +292,7 @@ describe('adaptive quality in the COG providers (simulated slow link)', () => {
     const clock = { now: 0 };
     const provider = new CogTerrainProvider({
       url,
-      cesium: makeFakeTerrainCesium(),
+      cesium: makeFakeTerrainCesium() as unknown as typeof import('cesium'),
       rangeFetcher: slowLinkFetcher(new RangeFetcher(), clock, 250),
       width: 65,
       height: 65,
@@ -307,7 +314,7 @@ describe('adaptive quality in the COG providers (simulated slow link)', () => {
     const url = `${server.baseUrl}/test_terrain_int16.tif`;
     const provider = new CogTerrainProvider({
       url,
-      cesium: makeFakeTerrainCesium(),
+      cesium: makeFakeTerrainCesium() as unknown as typeof import('cesium'),
       rangeFetcher: new RangeFetcher(),
       width: 65,
       height: 65,

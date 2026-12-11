@@ -41,9 +41,14 @@ async function flushPrefetch(): Promise<void> {
   }
 }
 
-const savedCreateImageBitmap = (globalThis as any).createImageBitmap;
+/** Typed view over host globals stubbed by these tests (absent in Node). */
+const stubbedGlobals = globalThis as unknown as {
+  createImageBitmap?: unknown;
+};
+
+const savedCreateImageBitmap = stubbedGlobals.createImageBitmap;
 afterEach(() => {
-  (globalThis as any).createImageBitmap = savedCreateImageBitmap;
+  stubbedGlobals.createImageBitmap = savedCreateImageBitmap;
   vi.restoreAllMocks();
 });
 
@@ -79,12 +84,13 @@ function imageryArchive() {
 describe('PMTilesImageryProvider decoded-bitmap cache', () => {
   it('decodes each tile once and closes bitmaps on evict/dispose', async () => {
     const created: Array<{ close: ReturnType<typeof vi.fn> }> = [];
-    (globalThis as any).createImageBitmap = vi.fn(async () => {
+    const createImageBitmapMock = vi.fn(async () => {
       const bitmap = { width: 256, height: 256, close: vi.fn() };
       created.push(bitmap);
       return bitmap;
     });
-    const decode = () => (globalThis as any).createImageBitmap.mock.calls.length;
+    stubbedGlobals.createImageBitmap = createImageBitmapMock;
+    const decode = () => createImageBitmapMock.mock.calls.length;
 
     const source = new ShardedPMTilesSource(
       { url: 'https://cdn.example/img.pmtiles', tileFormat: 'png', tileCacheSize: 0 },
@@ -92,8 +98,8 @@ describe('PMTilesImageryProvider decoded-bitmap cache', () => {
     );
     const provider = new PMTilesImageryProvider({
       source,
-      cesium: imageryCesium(),
-      tilingScheme: { rectangle: { west: -Math.PI, south: -1.4849, east: Math.PI, north: 1.4849 } },
+      cesium: imageryCesium() as unknown as typeof import('cesium'),
+      tilingScheme: { rectangle: { west: -Math.PI, south: -1.4849, east: Math.PI, north: 1.4849 } } as unknown as import('cesium').TilingScheme,
       tileCacheMaxEntries: 1,
     });
     await provider.readyPromise;
@@ -116,12 +122,13 @@ describe('PMTilesImageryProvider decoded-bitmap cache', () => {
 
   it('prefetchNeighbors warms the four same-level neighbours', async () => {
     const created: Array<{ close: ReturnType<typeof vi.fn> }> = [];
-    (globalThis as any).createImageBitmap = vi.fn(async () => {
+    const createImageBitmapMock = vi.fn(async () => {
       const bitmap = { width: 256, height: 256, close: vi.fn() };
       created.push(bitmap);
       return bitmap;
     });
-    const decode = () => (globalThis as any).createImageBitmap.mock.calls.length;
+    stubbedGlobals.createImageBitmap = createImageBitmapMock;
+    const decode = () => createImageBitmapMock.mock.calls.length;
 
     const source = new ShardedPMTilesSource(
       { url: 'https://cdn.example/img.pmtiles', tileFormat: 'png', tileCacheSize: 0 },
@@ -129,8 +136,8 @@ describe('PMTilesImageryProvider decoded-bitmap cache', () => {
     );
     const provider = new PMTilesImageryProvider({
       source,
-      cesium: imageryCesium(),
-      tilingScheme: { rectangle: { west: -Math.PI, south: -1.4849, east: Math.PI, north: 1.4849 } },
+      cesium: imageryCesium() as unknown as typeof import('cesium'),
+      tilingScheme: { rectangle: { west: -Math.PI, south: -1.4849, east: Math.PI, north: 1.4849 } } as unknown as import('cesium').TilingScheme,
       prefetchNeighbors: true,
     });
     await provider.readyPromise;
@@ -233,7 +240,7 @@ describe('PMTilesTerrainProvider neighbour prefetch', () => {
     );
     const provider = new PMTilesTerrainProvider({
       source,
-      cesium: fakeCesium,
+      cesium: fakeCesium as unknown as typeof import('cesium'),
       prefetchNeighbors: true,
     });
     await provider.readyPromise;

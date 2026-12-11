@@ -96,12 +96,16 @@ export function undoPredictor2(
         ? new Uint16Array(result.buffer, result.byteOffset, rowSamples * height)
         : new Uint32Array(result.buffer, result.byteOffset, rowSamples * height);
 
+  // Typed-array stores wrap modulo 2^n automatically. The three
+  // views share uniform indexed access, so view them through a plain
+  // numeric index signature (values stay within each view's own
+  // element width/semantics).
+  const viewByIndex = view as unknown as Record<number, number>;
   for (let row = 0; row < height; row++) {
     const rowStart = row * rowSamples;
     for (let i = samplesPerPixel; i < rowSamples; i++) {
       const index = rowStart + i;
-      // Typed-array stores wrap modulo 2^n automatically.
-      (view as any)[index] += (view as any)[index - samplesPerPixel];
+      viewByIndex[index] = (viewByIndex[index] ?? 0) + (viewByIndex[index - samplesPerPixel] ?? 0);
     }
   }
   return result;

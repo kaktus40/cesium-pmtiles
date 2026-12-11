@@ -7,10 +7,19 @@
  * tiles (for example EXT_structural_metadata properties) and optional vertex
  * colors (`COLOR_0`).
  */
+// Type-only Cesium imports (erased at build time): the namespace itself
+// stays dependency-injected via the `cesium` option so consumers can
+// supply any Cesium build (module, UMD global, or test fake).
+import type {
+  Cesium3DTileFeature,
+  Cesium3DTileStyle,
+  Color,
+  CustomShader,
+} from 'cesium';
 
 export interface BuildingStyleShaderOptions {
   /** Cesium namespace/object providing `Cesium3DTileStyle`, `CustomShader`, `UniformType`, and `Color`. */
-  cesium: any;
+  cesium: typeof import('cesium');
   /** Property name containing building height in meters (default: `"height"`). */
   heightProperty?: string;
   /** Property name containing number of above-ground levels (default: `"levels"`). */
@@ -30,7 +39,7 @@ export interface BuildingStyleShaderOptions {
    *  Default: `true`. */
   enableDraping?: boolean;
   /** Highlight color used by `applyHoverHighlight` (default: `#ffc740`). */
-  highlightColor?: any;
+  highlightColor?: Color;
 }
 
 /**
@@ -39,9 +48,9 @@ export interface BuildingStyleShaderOptions {
  */
 export interface BuildingHoverState {
   /** The currently highlighted feature. */
-  feature: any;
+  feature: Cesium3DTileFeature;
   /** Original feature color to restore on clear. */
-  color: any;
+  color: Color;
 }
 
 /**
@@ -50,15 +59,15 @@ export interface BuildingHoverState {
  */
 export interface BuildingStyleShaderResult {
   /** Cesium3DTileStyle applying a height-based gradient (and COLOR_0 when present). */
-  style: any;
+  style: Cesium3DTileStyle;
   /** Cesium CustomShader that blends runtime-draped imagery over `COLOR_0` when present. */
-  customShader: any;
+  customShader: CustomShader;
   /** Sets the custom shader drape alpha uniform, clamped to [0, 1]. */
   setDrapeAlpha: (alpha: number) => void;
   /** Enables/disables runtime ortho draping at the shader level (alpha 0 = no texture binding). */
   setDrapingEnabled: (enabled: boolean) => void;
   /** Applies hover highlight to a picked feature and returns the new hover state. */
-  applyHoverHighlight: (feature: any, previous?: BuildingHoverState | null) => BuildingHoverState | null;
+  applyHoverHighlight: (feature: Cesium3DTileFeature, previous?: BuildingHoverState | null) => BuildingHoverState | null;
   /** Restores a previously highlighted feature color and returns null. */
   clearHoverHighlight: (state: BuildingHoverState | null) => null;
   /** Property names used by the style metadata mapping. */
@@ -128,12 +137,12 @@ export function createBuildingStyleShader(options: BuildingStyleShaderOptions): 
   });
 
   function applyHoverHighlight(
-    feature: any,
+    feature: Cesium3DTileFeature,
     previous: BuildingHoverState | null = null,
   ): BuildingHoverState | null {
     clearHoverHighlight(previous);
     if (!feature || !Cesium.Color || !highlightColor) return null;
-    let original: any;
+    let original: Color;
     try {
       original = Cesium.Color.clone(feature.color);
     } catch {
@@ -148,12 +157,19 @@ export function createBuildingStyleShader(options: BuildingStyleShaderOptions): 
   }
 
   function clearHoverHighlight(state: BuildingHoverState | null): null {
+    // Cesium's JS feature objects carry a `content` handle that its
+    // typed surface omits; view it structurally for the liveness check.
+    const content = (
+      state?.feature as (Cesium3DTileFeature & {
+        content?: { isDestroyed?: () => boolean };
+      } | undefined)
+    )?.content;
     if (
       state?.feature &&
       state.feature.tileset &&
       !state.feature.tileset.isDestroyed?.() &&
-      state.feature.content &&
-      !state.feature.content.isDestroyed?.()
+      content &&
+      !content.isDestroyed?.()
     ) {
       try {
         state.feature.color = Cesium.Color.clone(state.color, state.feature.color);

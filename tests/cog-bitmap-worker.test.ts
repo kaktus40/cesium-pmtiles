@@ -123,37 +123,46 @@ class FakeOffscreenCanvas {
   }
 }
 
+/** Typed view over host globals stubbed by these tests (absent in Node). */
+const stubbedGlobals = globalThis as unknown as {
+  OffscreenCanvas?: unknown;
+  ImageData?: unknown;
+  createImageBitmap?: unknown;
+};
+
 const saved = {
-  OffscreenCanvas: (globalThis as any).OffscreenCanvas,
-  ImageData: (globalThis as any).ImageData,
-  createImageBitmap: (globalThis as any).createImageBitmap,
+  OffscreenCanvas: stubbedGlobals.OffscreenCanvas,
+  ImageData: stubbedGlobals.ImageData,
+  createImageBitmap: stubbedGlobals.createImageBitmap,
 };
 
 /** Install canvas/bitmap browser stubs; returns a restore function. */
 function installBitmapStubs(
-  createImageBitmapImpl?: (source: unknown) => Promise<unknown>,
+  createImageBitmapImpl?: (
+    source: { width: number; height: number; data?: Uint8ClampedArray },
+  ) => Promise<unknown>,
 ): () => void {
-  (globalThis as any).OffscreenCanvas = FakeOffscreenCanvas;
-  (globalThis as any).ImageData = FakeImageData;
-  (globalThis as any).createImageBitmap =
+  stubbedGlobals.OffscreenCanvas = FakeOffscreenCanvas;
+  stubbedGlobals.ImageData = FakeImageData;
+  stubbedGlobals.createImageBitmap =
     createImageBitmapImpl ??
-    (async (source: any) => ({
+    (async (source: { width: number; height: number; data?: Uint8ClampedArray }) => ({
       width: source.width,
       height: source.height,
       pixels: source.data as Uint8ClampedArray,
       close: () => undefined,
     }));
   return () => {
-    (globalThis as any).OffscreenCanvas = saved.OffscreenCanvas;
-    (globalThis as any).ImageData = saved.ImageData;
-    (globalThis as any).createImageBitmap = saved.createImageBitmap;
+    stubbedGlobals.OffscreenCanvas = saved.OffscreenCanvas;
+    stubbedGlobals.ImageData = saved.ImageData;
+    stubbedGlobals.createImageBitmap = saved.createImageBitmap;
   };
 }
 
 /** Remove bitmap-related globals (simulate an engine without them). */
 function removeBitmapSupport(): void {
-  (globalThis as any).OffscreenCanvas = undefined;
-  (globalThis as any).createImageBitmap = undefined;
+  stubbedGlobals.OffscreenCanvas = undefined;
+  stubbedGlobals.createImageBitmap = undefined;
 }
 
 describe('COG worker ImageBitmap replies (2.1)', () => {
@@ -184,9 +193,9 @@ describe('COG worker ImageBitmap replies (2.1)', () => {
     await server.close();
   });
   afterEach(() => {
-    (globalThis as any).OffscreenCanvas = saved.OffscreenCanvas;
-    (globalThis as any).ImageData = saved.ImageData;
-    (globalThis as any).createImageBitmap = saved.createImageBitmap;
+    stubbedGlobals.OffscreenCanvas = saved.OffscreenCanvas;
+    stubbedGlobals.ImageData = saved.ImageData;
+    stubbedGlobals.createImageBitmap = saved.createImageBitmap;
   });
 
   it('composeBitmap returns the worker-transferred bitmap with the composed pixels', async () => {
@@ -320,7 +329,7 @@ describe('COG worker ImageBitmap replies (2.1)', () => {
 
   it('CogImageryProvider returns the worker bitmap directly for cold tiles', async () => {
     let createImageBitmapCalls = 0;
-    const restore = installBitmapStubs(async (source: any) => {
+    const restore = installBitmapStubs(async (source: { width: number; height: number }) => {
       createImageBitmapCalls++;
       return { width: source.width, height: source.height, close: () => undefined };
     });
@@ -328,7 +337,7 @@ describe('COG worker ImageBitmap replies (2.1)', () => {
     const decoder = new CogWorkerDecoder(worker);
     const provider = new CogImageryProvider({
       url,
-      cesium: makeFakeImageryCesium(),
+      cesium: makeFakeImageryCesium() as unknown as typeof import('cesium'),
       rangeFetcher: new RangeFetcher(),
       cogWorkerDecoder: decoder,
       tileWidth: 16,
@@ -376,7 +385,7 @@ describe('COG worker ImageBitmap replies (2.1)', () => {
     };
     const provider = new CogImageryProvider({
       url,
-      cesium: makeFakeImageryCesium(),
+      cesium: makeFakeImageryCesium() as unknown as typeof import('cesium'),
       rangeFetcher: new RangeFetcher(),
       cogWorkerDecoder: bytesOnlyDecoder,
       tileWidth: 16,

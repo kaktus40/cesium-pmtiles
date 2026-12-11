@@ -50,6 +50,15 @@ import {
   scheduleTilePrefetch,
   tileGridBounds,
 } from './tile-prefetch';
+// Type-only Cesium imports (erased at build time): the namespace itself
+// stays dependency-injected via the `cesium` option so consumers can
+// supply any Cesium build (module, UMD global, or test fake).
+import type {
+  Credit,
+  Event as CesiumEvent,
+  Rectangle,
+  TilingScheme,
+} from 'cesium';
 
 /**
  * Options for the direct (Mode B) PMTiles imagery provider.
@@ -61,16 +70,16 @@ import {
 export interface PMTilesImageryProviderOptions {
   source: ShardedPMTilesSource;
   /** Cesium namespace (e.g. `import * as Cesium from 'cesium'`). */
-  cesium: any;
+  cesium: typeof import('cesium');
   /** Tiling scheme override (defaults to `new cesium.WebMercatorTilingScheme()`). */
-  tilingScheme?: any;
+  tilingScheme?: TilingScheme;
   /** Y-axis convention of the tiling scheme requests (default: `'xyz'`). */
   requestYScheme?: YScheme;
   tileWidth?: number;
   tileHeight?: number;
   minimumLevel?: number;
   maximumLevel?: number;
-  rectangle?: any;
+  rectangle?: Rectangle;
   credit?: string;
   /**
    * Maximum decoded `ImageBitmap`s kept in the tile cache (default: 96;
@@ -106,7 +115,7 @@ export interface PMTilesImageryProviderOptions {
  */
 export class PMTilesImageryProvider {
   readonly source: ShardedPMTilesSource;
-  readonly tilingScheme: any;
+  readonly tilingScheme: TilingScheme;
   readonly tileWidth: number;
   readonly tileHeight: number;
   readonly minimumLevel: number;
@@ -118,10 +127,10 @@ export class PMTilesImageryProvider {
   maximumLevel: number;
   /** Adaptive-quality controller, or `undefined` when not opted in. */
   readonly adaptiveQuality?: AdaptiveQualityController;
-  readonly rectangle: any;
-  readonly credit: any;
+  readonly rectangle: Rectangle;
+  readonly credit: Credit | undefined;
   readonly hasAlphaChannel = true;
-  readonly errorEvent: any;
+  readonly errorEvent: CesiumEvent;
   readonly ready = true;
   readonly readyPromise: Promise<boolean>;
 
@@ -193,7 +202,7 @@ export class PMTilesImageryProvider {
     }
   }
 
-  getTileCredits(): any[] {
+  getTileCredits(): Credit[] {
     return [];
   }
 

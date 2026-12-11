@@ -495,9 +495,14 @@ export async function fetchTypedTileSamples(
   const first = planes[0] as TypedSamples;
   const Ctor = first.data.constructor as new (length: number) => TileSampleData;
   const data = new Ctor(blockW * blockH * spp) as TileSampleData;
+  // Every plane shares the destination's typed-array kind, so indexed
+  // access is uniform; view both sides through a numeric index
+  // signature (sample values keep their own width/kind semantics).
+  const dataByIndex = data as unknown as Record<number, number | bigint>;
   for (let i = 0; i < blockW * blockH; i++) {
     for (let p = 0; p < planeCount; p++) {
-      (data as any)[i * spp + p] = (planes[p]?.data as any)?.[i] ?? 0;
+      const sampleData = planes[p]?.data as unknown as Record<number, number | bigint> | undefined;
+      dataByIndex[i * spp + p] = sampleData?.[i] ?? 0;
     }
   }
   return finish({ data, bitsPerSample: first.bitsPerSample, sampleFormat: first.sampleFormat });

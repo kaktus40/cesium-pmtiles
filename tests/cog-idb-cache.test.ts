@@ -64,6 +64,11 @@ function makeSamples(seed = 0): DecodedSamplesTile {
   } as unknown as DecodedSamplesTile;
 }
 
+/** Typed view over host globals stubbed by these tests (absent in Node). */
+const stubbedGlobals = globalThis as unknown as {
+  indexedDB?: unknown;
+};
+
 describe('CogIdbCache with IndexedDB (fake-indexeddb)', () => {
   it('round-trips metadata and samples across cache instances (reload)', async () => {
     const dbName = uniqueDb();
@@ -171,8 +176,8 @@ describe('CogIdbCache with IndexedDB (fake-indexeddb)', () => {
   });
 
   it('falls back to a session-only memory store without IndexedDB', async () => {
-    const saved = (globalThis as any).indexedDB;
-    (globalThis as any).indexedDB = undefined;
+    const saved = stubbedGlobals.indexedDB;
+    stubbedGlobals.indexedDB = undefined;
     try {
       expect(createIndexedDbCogIdbStore(uniqueDb())).toBeNull();
       const cache = new CogIdbCache();
@@ -180,7 +185,7 @@ describe('CogIdbCache with IndexedDB (fake-indexeddb)', () => {
       await cache.putMetadata('https://example.test/mem.tif', makeMeta('"v1"'));
       expect((await cache.getMetadata('https://example.test/mem.tif'))?.etag).toBe('"v1"');
     } finally {
-      (globalThis as any).indexedDB = saved;
+      stubbedGlobals.indexedDB = saved;
     }
   });
 
@@ -285,9 +290,9 @@ describe('persistent cache integration (real fixtures over HTTP Range)', () => {
     const second = new CogTileSampleCache(fetcher2, 96, undefined, persistent);
     const tile2 = await second.get(source, 0, 0);
     expect(fetcher2.httpCallCount).toBe(0);
-    expect(tile2.data).toBeInstanceOf((tile1.data as any).constructor);
-    expect([...(tile2.data as unknown as ArrayLike<number>)]).toEqual(
-      [...(tile1.data as unknown as ArrayLike<number>)],
+    expect(tile2.data).toBeInstanceOf(Object.getPrototypeOf(tile1.data).constructor);
+    expect([...(tile2.data as unknown as Iterable<number>)]).toEqual(
+      [...(tile1.data as unknown as Iterable<number>)],
     );
   });
 
@@ -297,30 +302,34 @@ describe('persistent cache integration (real fixtures over HTTP Range)', () => {
     const fetcher1 = new RangeFetcher();
     const first = new CogTerrainProvider({
       url,
-      cesium: makeFakeTerrainCesium(),
+      cesium: makeFakeTerrainCesium() as unknown as typeof import('cesium'),
       rangeFetcher: fetcher1,
       idbCache: persistent,
       width: 65,
       height: 65,
     });
     await first.readyPromise;
-    const data1 = await first.requestTileGeometry(0, 0, 0);
-    const buffer1 = [...(data1.options.buffer as Float32Array)];
+    const data1 = (await first.requestTileGeometry(0, 0, 0)) as unknown as {
+      options: { buffer: Float32Array };
+    };
+    const buffer1 = [...data1.options.buffer];
     expect(fetcher1.httpCallCount).toBeGreaterThan(0);
 
     const fetcher2 = new RangeFetcher();
     const second = new CogTerrainProvider({
       url,
-      cesium: makeFakeTerrainCesium(),
+      cesium: makeFakeTerrainCesium() as unknown as typeof import('cesium'),
       rangeFetcher: fetcher2,
       idbCache: persistent,
       width: 65,
       height: 65,
     });
     await second.readyPromise;
-    const data2 = await second.requestTileGeometry(0, 0, 0);
+    const data2 = (await second.requestTileGeometry(0, 0, 0)) as unknown as {
+      options: { buffer: Float32Array };
+    };
     expect(fetcher2.httpCallCount).toBe(0);
-    expect([...(data2.options.buffer as Float32Array)]).toEqual(buffer1);
+    expect([...data2.options.buffer]).toEqual(buffer1);
   });
 
   it('CogImageryProvider reuses metadata with zero HTTP after reload', async () => {
@@ -329,7 +338,7 @@ describe('persistent cache integration (real fixtures over HTTP Range)', () => {
     const fetcher1 = new RangeFetcher();
     const first = new CogImageryProvider({
       url,
-      cesium: makeFakeImageryCesium(),
+      cesium: makeFakeImageryCesium() as unknown as typeof import('cesium'),
       rangeFetcher: fetcher1,
       idbCache: persistent,
     });
@@ -339,7 +348,7 @@ describe('persistent cache integration (real fixtures over HTTP Range)', () => {
     const fetcher2 = new RangeFetcher();
     const second = new CogImageryProvider({
       url,
-      cesium: makeFakeImageryCesium(),
+      cesium: makeFakeImageryCesium() as unknown as typeof import('cesium'),
       rangeFetcher: fetcher2,
       idbCache: persistent,
     });

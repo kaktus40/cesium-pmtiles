@@ -52,10 +52,13 @@ export default tseslint.config(
       'vitest/no-focused-tests': 'error',
       'vitest/expect-expect': ['error', { assertFunctionNames: ['expect'] }],
       '@typescript-eslint/no-explicit-any': 'warn',
-      '@typescript-eslint/no-unused-vars': 'warn',
+      // Mirror the src rule: a leading underscore marks intentionally
+      // unused mock parameters (e.g. `vi.fn(async (_url, _fetcher) => …)`).
+      '@typescript-eslint/no-unused-vars': ['warn', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
     },
   },
   {
-    ignores: ['dist/', 'node_modules/', 'eslint.config.mjs'],
+    // `coverage/` holds generated v8 HTML reports — never lint them.
+    ignores: ['dist/', 'node_modules/', 'coverage/', 'eslint.config.mjs'],
   },
 );

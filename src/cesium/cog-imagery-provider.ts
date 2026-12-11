@@ -86,6 +86,15 @@ import {
   scheduleTilePrefetch,
   tileGridBounds,
 } from './tile-prefetch';
+// Type-only Cesium imports (erased at build time): the namespace itself
+// stays dependency-injected via the `cesium` option so consumers can
+// supply any Cesium build (module, UMD global, or test fake).
+import type {
+  Credit,
+  Event as CesiumEvent,
+  Rectangle,
+  TilingScheme,
+} from 'cesium';
 
 /**
  * Options for constructing a CogImageryProvider. Provide either `url`
@@ -107,7 +116,7 @@ export interface CogImageryProviderOptions {
    */
   uint16StretchMax?: number;
   /** Cesium namespace (e.g. `import * as Cesium from 'cesium'`). */
-  cesium: any;
+  cesium: typeof import('cesium');
   /** RangeFetcher instance for HTTP Range requests. */
   rangeFetcher: RangeFetcher;
   /** Minimum zoom level (default: 0). */
@@ -207,7 +216,7 @@ export class CogImageryProvider {
   readonly mode: 'single' | 'bands';
   /** Stretch ceiling for 16-bit samples (see options). */
   readonly uint16StretchMax: number;
-  readonly cesium: any;
+  readonly cesium: typeof import('cesium');
   readonly rangeFetcher: RangeFetcher;
   readonly minimumLevel: number;
   /**
@@ -226,13 +235,13 @@ export class CogImageryProvider {
    * `rectangle` option was supplied) and is always inset by ~1e-7°
    * per edge — see `RECTANGLE_EDGE_EPSILON_DEGREES` in `core/cog-geo.ts`.
    */
-  rectangle: any;
+  rectangle: Rectangle;
   /** User-supplied fallback extent in degrees, for pixel mapping only. */
   private readonly _rectangleDegrees: { west: number; south: number; east: number; north: number } | undefined;
   /** WebMercator tiling scheme — **required by Cesium** (`tileXYToRectangle`). */
-  readonly tilingScheme: any;
+  readonly tilingScheme: TilingScheme;
   readonly hasAlphaChannel = true;
-  readonly errorEvent: any;
+  readonly errorEvent: CesiumEvent;
   ready = false; // becomes true after init()
   readonly readyPromise: Promise<boolean>;
 
@@ -495,7 +504,7 @@ export class CogImageryProvider {
   }
 
   /** Returns tile credits (none). */
-  getTileCredits(): any[] {
+  getTileCredits(): Credit[] {
     return [];
   }
 

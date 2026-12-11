@@ -77,8 +77,14 @@ interface CapturedImage {
   height: number;
 }
 
-const savedImageData = (globalThis as any).ImageData;
-const savedCreateImageBitmap = (globalThis as any).createImageBitmap;
+/** Typed view over host globals stubbed by these tests (absent in Node). */
+const stubbedGlobals = globalThis as unknown as {
+  ImageData?: unknown;
+  createImageBitmap?: unknown;
+};
+
+const savedImageData = stubbedGlobals.ImageData;
+const savedCreateImageBitmap = stubbedGlobals.createImageBitmap;
 
 /** Install ImageData/createImageBitmap stubs capturing wrapped pixels. */
 function installImageStubs(captured: CapturedImage[]): () => void {
@@ -89,14 +95,14 @@ function installImageStubs(captured: CapturedImage[]): () => void {
       public readonly height: number,
     ) {}
   }
-  (globalThis as any).ImageData = FakeImageData;
-  (globalThis as any).createImageBitmap = async (img: CapturedImage) => {
+  stubbedGlobals.ImageData = FakeImageData;
+  stubbedGlobals.createImageBitmap = async (img: CapturedImage) => {
     captured.push({ data: img.data, width: img.width, height: img.height });
     return { width: img.width, height: img.height, close: () => undefined };
   };
   return () => {
-    (globalThis as any).ImageData = savedImageData;
-    (globalThis as any).createImageBitmap = savedCreateImageBitmap;
+    stubbedGlobals.ImageData = savedImageData;
+    stubbedGlobals.createImageBitmap = savedCreateImageBitmap;
   };
 }
 
@@ -138,7 +144,7 @@ describe('worker rgba tiles persist into the sample/IndexedDB cache (item 3)', (
     const fetcher1 = new RangeFetcher();
     const first = new CogImageryProvider({
       url,
-      cesium: makeFakeImageryCesium(),
+      cesium: makeFakeImageryCesium() as unknown as typeof import('cesium'),
       rangeFetcher: fetcher1,
       cogWorkerDecoder: decoder1,
       tileWidth: 16,
@@ -173,7 +179,7 @@ describe('worker rgba tiles persist into the sample/IndexedDB cache (item 3)', (
     const fetcher2 = new RangeFetcher();
     const second = new CogImageryProvider({
       url,
-      cesium: makeFakeImageryCesium(),
+      cesium: makeFakeImageryCesium() as unknown as typeof import('cesium'),
       rangeFetcher: fetcher2,
       cogWorkerDecoder: decoder2,
       tileWidth: 16,
@@ -205,7 +211,7 @@ describe('worker rgba tiles persist into the sample/IndexedDB cache (item 3)', (
     const decoder = new CogWorkerDecoder(worker);
     const provider = new CogImageryProvider({
       url,
-      cesium: makeFakeImageryCesium(),
+      cesium: makeFakeImageryCesium() as unknown as typeof import('cesium'),
       rangeFetcher: new RangeFetcher(),
       cogWorkerDecoder: decoder,
       tileWidth: 16,

@@ -20,6 +20,11 @@ import {
 import { buildPMTilesBuffer } from './helpers/pmtiles-builder';
 import { PMTilesTerrainProvider } from '../src/cesium/terrain-provider';
 
+/** Typed view over host globals stubbed by these tests (absent in Node). */
+const stubbedGlobals = globalThis as unknown as {
+  DecompressionStream?: unknown;
+};
+
 describe('VarintReader (LEB128 64-bit BigInt)', () => {
   it('decodes values exceeding 32-bit and 53-bit boundaries', () => {
     // Encode 2^40 + 12345 manually
@@ -614,8 +619,8 @@ describe('PMTilesSwRouter', () => {
       },
     });
 
-    const savedStream = (globalThis as any).DecompressionStream;
-    delete (globalThis as any).DecompressionStream;
+    const savedStream = stubbedGlobals.DecompressionStream;
+    delete stubbedGlobals.DecompressionStream;
     try {
       const first = await router.handleRequest(
         new Request('http://localhost/__pmtiles__/rgealti/0/0/0.terrain'),
@@ -634,7 +639,7 @@ describe('PMTilesSwRouter', () => {
       // … but not gunzipped again.
       expect(gunzips).toBe(gunzipsAfterFirst);
     } finally {
-      (globalThis as any).DecompressionStream = savedStream;
+      stubbedGlobals.DecompressionStream = savedStream;
     }
   });
 });
@@ -669,19 +674,19 @@ describe('installPMTilesResourceHook (Mode B)', () => {
 
     class FakeResource {
       constructor(public url: string) {}
-      fetch() {
+      fetch(_options?: unknown) {
         return Promise.resolve('fallback');
       }
     }
 
     const uninstall = installPMTilesResourceHook(
-      FakeResource,
+      FakeResource as unknown as typeof import('cesium').Resource,
       new Map([['buildings', source]]),
     );
 
     try {
       const res = new FakeResource('pmtiles://buildings/sub/10_1037_789.json?v=1.0.0');
-      const ab = (await (res as any).fetch({ responseType: 'arraybuffer' })) as ArrayBuffer;
+      const ab = (await res.fetch({ responseType: 'arraybuffer' })) as unknown as ArrayBuffer;
       expect(ab).toBeInstanceOf(ArrayBuffer);
       const parsed = JSON.parse(new TextDecoder().decode(ab));
       expect(parsed).toEqual({ root: { geometricError: 12 } });
@@ -694,7 +699,9 @@ describe('installPMTilesResourceHook (Mode B)', () => {
     const gzGlb = new Uint8Array(gzipSync(new Uint8Array([9, 8, 7, 6])));
     const archiveBytes = buildPMTilesBuffer({
       tiles: [{ tileId: zxyToTileId(0, 0, 0), data: gzGlb }],
-      tileType: TileType.Model,
+      // PMTiles tile type 7 (glTF model); the library TileType enum only
+      // covers the raster/vector kinds it decodes, so write the raw byte.
+      tileType: 7 as TileType,
       tileCompression: Compression.Gzip,
     });
     const mockFetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
@@ -726,22 +733,22 @@ describe('installPMTilesResourceHook (Mode B)', () => {
 
     class FakeResource {
       constructor(public url: string) {}
-      fetch() {
+      fetch(_options?: unknown) {
         return Promise.resolve('fallback');
       }
     }
     const uninstall = installPMTilesResourceHook(
-      FakeResource,
+      FakeResource as unknown as typeof import('cesium').Resource,
       new Map([['buildings', source]]),
     );
 
-    const savedStream = (globalThis as any).DecompressionStream;
-    delete (globalThis as any).DecompressionStream;
+    const savedStream = stubbedGlobals.DecompressionStream;
+    delete stubbedGlobals.DecompressionStream;
     try {
       const req = () =>
-        (new FakeResource('pmtiles://buildings/0/0/0.glb') as any).fetch({
+        new FakeResource('pmtiles://buildings/0/0/0.glb').fetch({
           responseType: 'arraybuffer',
-        }) as Promise<ArrayBuffer>;
+        }) as unknown as Promise<ArrayBuffer>;
 
       const first = await req();
       expect(new Uint8Array(first)).toEqual(new Uint8Array([9, 8, 7, 6]));
@@ -757,7 +764,7 @@ describe('installPMTilesResourceHook (Mode B)', () => {
       expect(second).not.toBe(first);
       expect(gunzips).toBe(gunzipsAfterFirst);
     } finally {
-      (globalThis as any).DecompressionStream = savedStream;
+      stubbedGlobals.DecompressionStream = savedStream;
       uninstall();
     }
   });
@@ -883,18 +890,26 @@ describe('QuantizedMesh Decoder, MVT, warmup() & getStats()', () => {
       { url: 'https://cdn.example/terrain.pmtiles', tileFormat: 'terrain', tileCacheSize: 0 },
       { fetchImpl: mockFetch as unknown as typeof fetch },
     );
-    const provider = new PMTilesTerrainProvider({ source, cesium: fakeCesium });
+    const provider = new PMTilesTerrainProvider({ source, cesium: fakeCesium as unknown as typeof import('cesium') });
     await provider.readyPromise;
 
     mockFetch.mockClear();
-    const first: any = await provider.requestTileGeometry(0, 0, 0);
+    const first = (await provider.requestTileGeometry(0, 0, 0)) as unknown as {
+      options: {
+        minimumHeight: number;
+        maximumHeight: number;
+        quantizedVertices: ArrayLike<number>;
+      };
+    };
     expect(first).toBeInstanceOf(FakeQuantizedMeshTerrainData);
     expect(first.options.minimumHeight).toBeCloseTo(-10.5);
     expect(first.options.maximumHeight).toBeCloseTo(250.25);
     expect(Array.from(first.options.quantizedVertices)).toEqual([0, 32767, 0, 0, 0, 32767, 100, 200, 150]);
     expect(mockFetch.mock.calls.length).toBe(1); // the single tile Range fetch
 
-    const second: any = await provider.requestTileGeometry(0, 0, 0);
+    const second = (await provider.requestTileGeometry(0, 0, 0)) as unknown as {
+      options: { minimumHeight: number };
+    };
     expect(second.options.minimumHeight).toBeCloseTo(-10.5);
     expect(mockFetch.mock.calls.length).toBe(1); // unchanged: mesh cache hit
   });

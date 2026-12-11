@@ -16,9 +16,14 @@ import { PMTilesImageryProvider } from '../src/cesium/imagery-provider';
 import { PMTilesTerrainProvider } from '../src/cesium/terrain-provider';
 import { buildPMTilesBuffer } from './helpers/pmtiles-builder';
 
-const savedCreateImageBitmap = (globalThis as any).createImageBitmap;
+/** Typed view over host globals stubbed by these tests (absent in Node). */
+const stubbedGlobals = globalThis as unknown as {
+  createImageBitmap?: unknown;
+};
+
+const savedCreateImageBitmap = stubbedGlobals.createImageBitmap;
 afterEach(() => {
-  (globalThis as any).createImageBitmap = savedCreateImageBitmap;
+  stubbedGlobals.createImageBitmap = savedCreateImageBitmap;
   vi.restoreAllMocks();
 });
 
@@ -115,7 +120,7 @@ function imageryArchive() {
 
 describe('PMTilesImageryProvider.getStats()', () => {
   it('counts requests and decoded-bitmap cache hits/misses; failures counted on throw', async () => {
-    (globalThis as any).createImageBitmap = vi.fn(async () => ({
+    stubbedGlobals.createImageBitmap = vi.fn(async () => ({
       width: 256,
       height: 256,
       close: vi.fn(),
@@ -127,8 +132,8 @@ describe('PMTilesImageryProvider.getStats()', () => {
     );
     const provider = new PMTilesImageryProvider({
       source,
-      cesium: imageryCesium(),
-      tilingScheme: { rectangle: { west: -Math.PI, south: -1.4849, east: Math.PI, north: 1.4849 } },
+      cesium: imageryCesium() as unknown as typeof import('cesium'),
+      tilingScheme: { rectangle: { west: -Math.PI, south: -1.4849, east: Math.PI, north: 1.4849 } } as unknown as import('cesium').TilingScheme,
       maximumLevel: 18,
     });
     await provider.readyPromise;
@@ -247,7 +252,7 @@ describe('PMTilesTerrainProvider.getStats()', () => {
     );
     const provider = new PMTilesTerrainProvider({
       source,
-      cesium: terrainCesium(),
+      cesium: terrainCesium() as unknown as typeof import('cesium'),
       maximumLevel: 1,
     });
     await provider.readyPromise;
@@ -285,7 +290,7 @@ describe('PMTilesTerrainProvider.getStats()', () => {
     );
     const provider = new PMTilesTerrainProvider({
       source,
-      cesium: terrainCesium(),
+      cesium: terrainCesium() as unknown as typeof import('cesium'),
       maximumLevel: 1,
       adaptiveQuality: controller,
     });

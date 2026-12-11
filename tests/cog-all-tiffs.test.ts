@@ -308,7 +308,7 @@ describe('all-TIFF layouts and codecs (GDAL fixtures over HTTP Range)', () => {
     expect(i16Raw.data).toBeInstanceOf(Int16Array);
     const i16Tile = await decodeCogTileFloat32(i16Url, i16Fetcher, i16Meta, 0, 0);
     // Int16 rounds to the nearest metre: within 0.5 m of the Float32 source.
-    expect(Math.abs(i16Tile.heights[10] - srcTile.heights[10])).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(i16Tile.heights[10]! - srcTile.heights[10]!)).toBeLessThanOrEqual(0.5);
 
     const f64Fetcher = new RangeFetcher();
     const f64Url = `${baseUrl}/test_terrain_float64_demo.cog.tif`;
@@ -318,7 +318,7 @@ describe('all-TIFF layouts and codecs (GDAL fixtures over HTTP Range)', () => {
     expect(f64Raw.data).toBeInstanceOf(Float64Array);
     const f64Tile = await decodeCogTileFloat32(f64Url, f64Fetcher, f64Meta, 0, 0);
     // Float64 conversion is exact.
-    expect(f64Tile.heights[10]).toBeCloseTo(srcTile.heights[10], 6);
+    expect(f64Tile.heights[10]!).toBeCloseTo(srcTile.heights[10]!, 6);
   });
 
   it('decodes Uint32 and Int8 samples with correct signedness', async () => {
@@ -422,7 +422,7 @@ describe('all-TIFF layouts and codecs (GDAL fixtures over HTTP Range)', () => {
       const fakeCesium = makeFakeCesium();
       const terrain = new CogTerrainProvider({
         url,
-        cesium: fakeCesium,
+        cesium: fakeCesium as unknown as typeof import('cesium'),
         rangeFetcher: new RangeFetcher(),
         cogWorkerDecoder: decoder,
         width: 65,
@@ -432,7 +432,7 @@ describe('all-TIFF layouts and codecs (GDAL fixtures over HTTP Range)', () => {
       expect(terrain.ready).toBe(true);
       const data = await terrain.requestTileGeometry(0, 0, 0);
       expect(data).toBeInstanceOf(fakeCesium.HeightmapTerrainData);
-      const buffer = (data as any).options.buffer as Float32Array;
+      const buffer = (data as unknown as { options: { buffer: Float32Array } }).options.buffer;
       // NW corner = DEM pixel (0,0) = -1000; centre ≈ (32,32): 96+224-1000 = -680.
       expect(buffer[0]).toBeCloseTo(-1000, 1);
       expect(buffer[32 * 65 + 32]).toBeGreaterThan(-720);
@@ -556,7 +556,7 @@ describe('all-TIFF layouts and codecs (GDAL fixtures over HTTP Range)', () => {
     const fakeCesium = makeFakeCesium();
     const terrain = new CogTerrainProvider({
       url: `${baseUrl}/test_terrain_nonsquare.tif`,
-      cesium: fakeCesium,
+      cesium: fakeCesium as unknown as typeof import('cesium'),
       rangeFetcher: new RangeFetcher(),
       width: 65,
       height: 65,
@@ -564,7 +564,7 @@ describe('all-TIFF layouts and codecs (GDAL fixtures over HTTP Range)', () => {
     await terrain.readyPromise;
     const data = await terrain.requestTileGeometry(0, 0, 0);
     expect(data).toBeInstanceOf(fakeCesium.HeightmapTerrainData);
-    const buffer = (data as any).options.buffer as Float32Array;
+    const buffer = (data as unknown as { options: { buffer: Float32Array } }).options.buffer;
     expect(buffer[0]).toBeCloseTo(-1000, 1); // NW corner = DEM (0,0)
     // SE corner ≈ DEM (63,63): 3*63+7*63-1000 = -370.
     const se = buffer[64 * 65 + 64]!;

@@ -290,12 +290,18 @@ describe('PMTilesTerrainProvider with extension-carrying tiles', () => {
     );
     const provider = new PMTilesTerrainProvider({
       source,
-      cesium: fakeCesium,
+      cesium: fakeCesium as unknown as typeof import('cesium'),
       requestVertexNormals: true,
       requestWaterMask: true,
     });
     await provider.readyPromise;
-    const data: any = await provider.requestTileGeometry(0, 0, 0);
+    const data = (await provider.requestTileGeometry(0, 0, 0)) as unknown as {
+      options: {
+        encodedNormals: Iterable<number>;
+        waterMask: Iterable<number>;
+        metadata?: unknown;
+      };
+    };
     expect(data).toBeInstanceOf(FakeQuantizedMeshTerrainData);
     expect([...data.options.encodedNormals]).toEqual([128, 128, 255, 128, 128, 255]);
     expect([...data.options.waterMask]).toEqual([0]);

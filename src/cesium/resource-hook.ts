@@ -68,7 +68,7 @@ function parsePMTilesUrl(url: string): { alias: string; path: string } | null {
  * Returns an uninstall function.
  */
 export function installPMTilesResourceHook(
-  cesiumResource: any,
+  cesiumResource: typeof import('cesium').Resource,
   registry: PMTilesRegistry,
 ): () => void {
   const proto = cesiumResource.prototype;
@@ -79,7 +79,7 @@ export function installPMTilesResourceHook(
   proto.fetch = function patchedFetch(this: { url: string }, options?: unknown) {
     const parsed = parsePMTilesUrl(this.url);
     if (!parsed) {
-      return originalFetch.call(this, options);
+      return originalFetch.call(this, options as Parameters<typeof originalFetch>[0]);
     }
 
     const regEntry = registry.get(parsed.alias);

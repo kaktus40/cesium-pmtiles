@@ -9,6 +9,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TileType, zxyToTileId } from '../src/core';
 import { ShardedPMTilesSource } from '../src/core/sharded-source';
+import { YScheme } from '../src/core/types';
 import {
   classifySwRequestPriority,
   PMTilesSwRouter,
@@ -143,7 +144,7 @@ describe('PMTilesSwRouter production queue (prop. 11)', () => {
     const originalGetTile = ShardedPMTilesSource.prototype.getTile;
     let firstTile = true;
     vi.spyOn(ShardedPMTilesSource.prototype, 'getTile').mockImplementation(
-      async function (this: ShardedPMTilesSource, z: number, x: number, y: number, scheme: any) {
+      async function (this: ShardedPMTilesSource, z: number, x: number, y: number, scheme?: YScheme) {
         events.push(`tile ${z}/${x}/${y}`);
         if (firstTile) {
           firstTile = false;
@@ -193,7 +194,7 @@ describe('PMTilesSwRouter production queue (prop. 11)', () => {
     const originalGetTile = ShardedPMTilesSource.prototype.getTile;
     let firstTile = true;
     vi.spyOn(ShardedPMTilesSource.prototype, 'getTile').mockImplementation(
-      async function (this: ShardedPMTilesSource, z: number, x: number, y: number, scheme: any) {
+      async function (this: ShardedPMTilesSource, z: number, x: number, y: number, scheme?: YScheme) {
         events.push(`tile ${z}/${x}/${y}`);
         if (firstTile) {
           firstTile = false;

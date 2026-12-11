@@ -72,8 +72,14 @@ interface CapturedImage {
   height: number;
 }
 
-const savedImageData = (globalThis as any).ImageData;
-const savedCreateImageBitmap = (globalThis as any).createImageBitmap;
+/** Typed view over host globals stubbed by these tests (absent in Node). */
+const stubbedGlobals = globalThis as unknown as {
+  ImageData?: unknown;
+  createImageBitmap?: unknown;
+};
+
+const savedImageData = stubbedGlobals.ImageData;
+const savedCreateImageBitmap = stubbedGlobals.createImageBitmap;
 
 /** Install ImageData/createImageBitmap stubs capturing wrapped pixels. */
 function installImageStubs(captured: CapturedImage[]): () => void {
@@ -84,14 +90,14 @@ function installImageStubs(captured: CapturedImage[]): () => void {
       public readonly height: number,
     ) {}
   }
-  (globalThis as any).ImageData = FakeImageData;
-  (globalThis as any).createImageBitmap = async (img: CapturedImage) => {
+  stubbedGlobals.ImageData = FakeImageData;
+  stubbedGlobals.createImageBitmap = async (img: CapturedImage) => {
     captured.push({ data: img.data, width: img.width, height: img.height });
     return { width: img.width, height: img.height, close: () => undefined };
   };
   return () => {
-    (globalThis as any).ImageData = savedImageData;
-    (globalThis as any).createImageBitmap = savedCreateImageBitmap;
+    stubbedGlobals.ImageData = savedImageData;
+    stubbedGlobals.createImageBitmap = savedCreateImageBitmap;
   };
 }
 
@@ -145,7 +151,7 @@ describe('CogImageryProvider worker compose + RGBA cache + prefetch', () => {
   function makeProvider(decoder: CogWorkerDecoderLike | CogWorkerDecoder, extra = {}) {
     return new CogImageryProvider({
       url,
-      cesium: makeFakeImageryCesium(),
+      cesium: makeFakeImageryCesium() as unknown as typeof import('cesium'),
       rangeFetcher: new RangeFetcher(),
       cogWorkerDecoder: decoder,
       tileWidth: 16,

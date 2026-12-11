@@ -54,6 +54,24 @@ export interface TileCoord {
   level: number;
 }
 
+/**
+ * Structural minimum of a Cesium tiling scheme for grid-bounds purposes:
+ * only the tile-count accessors are consulted, and both Y spellings are
+ * accepted because Cesium versions differ (`getNumberOfYTilesAtLevel` vs
+ * the older `getNumberOfYtilesAtLevel`). Real Cesium schemes
+ * (`WebMercatorTilingScheme`, `GeographicTilingScheme`) satisfy this
+ * structurally; all members are optional so `undefined` schemes and
+ * partial test fakes are accepted too.
+ */
+export interface TileGridSchemeLike {
+  /** Number of tile columns at `level` (zoom level, ≥ 0). */
+  getNumberOfXTilesAtLevel?: (level: number) => number;
+  /** Number of tile rows at `level` (current Cesium spelling). */
+  getNumberOfYTilesAtLevel?: (level: number) => number;
+  /** Number of tile rows at `level` (legacy Cesium spelling). */
+  getNumberOfYtilesAtLevel?: (level: number) => number;
+}
+
 /** Inclusive min/max tile indices at one zoom level. */
 export interface TileGridBounds {
   minX: number;
@@ -77,7 +95,7 @@ export interface TileGridBounds {
  * @returns inclusive bounds; `maxX`/`maxY` are the largest valid indices.
  */
 export function tileGridBounds(
-  scheme: any,
+  scheme: TileGridSchemeLike | undefined,
   level: number,
   fallback: 'web-mercator' | 'geographic',
 ): TileGridBounds {

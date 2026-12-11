@@ -6,31 +6,42 @@
  */
 import { describe, expect, it } from 'vitest';
 import { createOfflineViewer } from '../src/cesium/offline-viewer';
+import type {
+  OfflineImageryProviderLike,
+  OfflineTerrainProviderLike,
+} from '../src/cesium/offline-viewer';
 
 /** Fake Cesium subset recording Viewer options and layer construction. */
-function makeFakeCesium(opts: { ion?: any; withImageryLayer?: boolean } = {}) {
-  const viewerCalls: Array<{ container: any; options: any }> = [];
-  const layerProviders: any[] = [];
+function makeFakeCesium(
+  opts: { ion?: { defaultAccessToken?: string }; withImageryLayer?: boolean } = {},
+) {
+  const viewerCalls: Array<{ container: string | Element; options: Record<string, unknown> }> = [];
+  const layerProviders: unknown[] = [];
   class FakeViewer {
     creditDisplay = { container: { style: {} as Record<string, string> } };
-    constructor(container: any, options: any) {
+    constructor(container: string | Element, options: Record<string, unknown>) {
       viewerCalls.push({ container, options });
     }
   }
   class FakeEllipsoidTerrainProvider {}
-  const cesium: any = {
+  const cesiumRecord: Record<string, unknown> = {
     Viewer: FakeViewer,
     EllipsoidTerrainProvider: FakeEllipsoidTerrainProvider,
     Ion: opts.ion === undefined ? { defaultAccessToken: 'secret-token' } : opts.ion,
   };
   if (opts.withImageryLayer !== false) {
-    cesium.ImageryLayer = class FakeImageryLayer {
-      constructor(provider: any) {
+    cesiumRecord.ImageryLayer = class FakeImageryLayer {
+      constructor(provider: unknown) {
         layerProviders.push(provider);
       }
     };
   }
-  return { cesium, viewerCalls, layerProviders, FakeEllipsoidTerrainProvider };
+  return {
+    cesium: cesiumRecord as unknown as typeof import('cesium'),
+    viewerCalls,
+    layerProviders,
+    FakeEllipsoidTerrainProvider,
+  };
 }
 
 describe('createOfflineViewer', () => {
@@ -69,8 +80,8 @@ describe('createOfflineViewer', () => {
     createOfflineViewer({
       cesium: fake.cesium,
       container: 'app',
-      imageryProvider: imagery,
-      terrainProvider: terrain,
+      imageryProvider: imagery as unknown as OfflineImageryProviderLike,
+      terrainProvider: terrain as unknown as OfflineTerrainProviderLike,
       viewerOptions: { animation: true, shouldAnimate: true },
     });
     expect(fake.layerProviders).toEqual([imagery]);
@@ -85,7 +96,7 @@ describe('createOfflineViewer', () => {
   it('falls back to the raw provider when ImageryLayer is unavailable', () => {
     const fake = makeFakeCesium({ withImageryLayer: false });
     const imagery = { kind: 'raw' };
-    createOfflineViewer({ cesium: fake.cesium, container: 'app', imageryProvider: imagery });
+    createOfflineViewer({ cesium: fake.cesium, container: 'app', imageryProvider: imagery as unknown as OfflineImageryProviderLike });
     expect(fake.viewerCalls[0]!.options.baseLayer).toBe(imagery);
     expect(fake.layerProviders).toEqual([]);
   });
@@ -117,6 +128,6 @@ describe('createOfflineViewer', () => {
   });
 
   it('throws without a Cesium namespace', () => {
-    expect(() => createOfflineViewer({ cesium: undefined, container: 'app' })).toThrow(/options\.cesium/);
+    expect(() => createOfflineViewer({ cesium: undefined as unknown as typeof import('cesium'), container: 'app' })).toThrow(/options\.cesium/);
   });
 });

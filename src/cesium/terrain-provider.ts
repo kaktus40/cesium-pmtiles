@@ -47,6 +47,16 @@ import {
   scheduleTilePrefetch,
   tileGridBounds,
 } from './tile-prefetch';
+// Type-only Cesium imports (erased at build time): the namespace itself
+// stays dependency-injected via the `cesium` option so consumers can
+// supply any Cesium build (module, UMD global, or test fake).
+import type {
+  Credit,
+  Event as CesiumEvent,
+  QuantizedMeshTerrainData,
+  TileAvailability,
+  TilingScheme,
+} from 'cesium';
 
 /**
  * Options for the direct (Mode B) quantized-mesh terrain provider.
@@ -56,7 +66,7 @@ import {
 export interface PMTilesTerrainProviderOptions {
   source: ShardedPMTilesSource;
   /** Cesium namespace (e.g. `import * as Cesium from 'cesium'`). */
-  cesium: any;
+  cesium: typeof import('cesium');
   /** Y-axis convention of CesiumTerrainProvider requests (default: `'tms'`). */
   requestYScheme?: YScheme;
   /**
@@ -109,12 +119,12 @@ export interface PMTilesTerrainProviderOptions {
  */
 export class PMTilesTerrainProvider {
   readonly source: ShardedPMTilesSource;
-  readonly tilingScheme: any;
-  readonly errorEvent: any;
-  readonly credit: any;
+  readonly tilingScheme: TilingScheme;
+  readonly errorEvent: CesiumEvent;
+  readonly credit: Credit | undefined;
   readonly hasWaterMask: boolean;
   readonly hasVertexNormals: boolean;
-  readonly availability: any;
+  readonly availability: TileAvailability;
   /**
    * Deepest level served: starts at the `maximumLevel` option
    * (default 22), is clamped to the deepest `layer.json` availability
@@ -127,7 +137,7 @@ export class PMTilesTerrainProvider {
   ready = false;
   readonly readyPromise: Promise<boolean>;
 
-  private readonly Cesium: any;
+  private readonly Cesium: typeof import('cesium');
   private readonly requestYScheme: YScheme;
   private readonly prefetchNeighbors: boolean;
   /** Pan-direction tracker: favours prefetch along the movement direction. */
@@ -139,7 +149,7 @@ export class PMTilesTerrainProvider {
   private readonly meshCache: PromiseLruCache<DecodedQuantizedMesh | null>;
   /** Observability counters (see `core/provider-stats.ts`); read via {@link getStats}. */
   private readonly _stats = new ProviderStatsCollector();
-  private layerJson: Record<string, any> = {};
+  private layerJson: Record<string, unknown> = {};
 
   constructor(options: PMTilesTerrainProviderOptions) {
     const Cesium = options.cesium;
@@ -190,8 +200,8 @@ export class PMTilesTerrainProvider {
     const rawMeta = await this.source.getMetadataResource('layer.json');
     const meta =
       typeof rawMeta === 'string'
-        ? (JSON.parse(rawMeta) as Record<string, any>)
-        : ((rawMeta as Record<string, any>) ?? {});
+        ? (JSON.parse(rawMeta) as Record<string, unknown>)
+        : ((rawMeta as Record<string, unknown>) ?? {});
     this.layerJson = meta;
 
     let derivedMaximumLevel = this.maximumLevel;
@@ -301,7 +311,11 @@ export class PMTilesTerrainProvider {
     scheduleTilePrefetch(coords, (px, py, plevel) => this.decodeTileGeometry(px, py, plevel));
   }
 
-  async requestTileGeometry(x: number, y: number, level: number): Promise<any> {
+  async requestTileGeometry(
+    x: number,
+    y: number,
+    level: number,
+  ): Promise<QuantizedMeshTerrainData | undefined> {
     this._stats.recordRequest();
     // Above the adaptive cap (or the configured ceiling) Cesium
     // should already have been told "no data"; direct callers get
@@ -322,6 +336,9 @@ export class PMTilesTerrainProvider {
     }
     this.scheduleNeighborPrefetch(x, y, level);
 
+    // Cesium's types declare the skirt index lists as `number[]`, but
+    // its runtime indexes typed arrays directly — passing the decoded
+    // Uint16/32Arrays avoids copying large index buffers per tile.
     return new this.Cesium.QuantizedMeshTerrainData({
       quantizedVertices: mesh.quantizedVertices,
       indices: mesh.indices,
@@ -332,10 +349,10 @@ export class PMTilesTerrainProvider {
         mesh.boundingSphereRadius,
       ),
       horizonOcclusionPoint: new this.Cesium.Cartesian3(...mesh.horizonOcclusionPoint),
-      westIndices: mesh.westIndices,
-      southIndices: mesh.southIndices,
-      eastIndices: mesh.eastIndices,
-      northIndices: mesh.northIndices,
+      westIndices: mesh.westIndices as unknown as number[],
+      southIndices: mesh.southIndices as unknown as number[],
+      eastIndices: mesh.eastIndices as unknown as number[],
+      northIndices: mesh.northIndices as unknown as number[],
       westSkirtHeight: 0,
       southSkirtHeight: 0,
       eastSkirtHeight: 0,

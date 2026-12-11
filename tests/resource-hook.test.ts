@@ -9,7 +9,10 @@
  * defensive copies, and uninstall.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { installPMTilesResourceHook } from '../src/cesium/resource-hook';
+import {
+  PMTilesRegistry,
+  installPMTilesResourceHook,
+} from '../src/cesium/resource-hook';
 
 class FakeResource {
   constructor(public url: string) {}
@@ -44,9 +47,11 @@ afterEach(() => {
 
 /** Install the hook for `registry` and return a fetcher for `url`. */
 function hookedFetch(registry: Map<string, unknown>) {
-  uninstall = installPMTilesResourceHook(FakeResource as any, registry as any);
-  return (url: string, options?: unknown) =>
-    (new FakeResource(url) as any).fetch(options) as Promise<any>;
+  uninstall = installPMTilesResourceHook(
+    FakeResource as unknown as typeof import('cesium').Resource,
+    registry as unknown as PMTilesRegistry,
+  );
+  return (url: string, options?: unknown) => new FakeResource(url).fetch(options);
 }
 
 describe('installPMTilesResourceHook branches', () => {

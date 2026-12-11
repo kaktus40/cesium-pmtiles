@@ -4,15 +4,15 @@
  * at most once per URL, even when multiple providers call it concurrently
  * or sequentially.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RangeFetcher } from '../src/core/range-fetcher';
 import { CogMetadataCache, readCogMetadataCached } from '../src/core/cog-metadata-cache';
 
 // Mock the decoder so we control parse counts without needing real COG bytes.
 vi.mock('../src/core/cog-decoder', () => ({
-  readCogMetadata: vi.fn(async (_url: string, _fetcher: RangeFetcher) => ({
-    version: 'parsed',
-  } as any)),
+  readCogMetadata: vi.fn(async (_url: string, _fetcher: RangeFetcher) =>
+    ({ version: 'parsed' }) as unknown as Awaited<ReturnType<typeof readCogMetadata>>,
+  ),
 }));
 
 import { readCogMetadata } from '../src/core/cog-decoder';
@@ -44,7 +44,7 @@ describe('CogMetadataCache', () => {
     expect(mockReadCogMetadata).toHaveBeenCalledTimes(1);
 
     // A different URL -> new parse.
-    const e = await cache.getOrLoad('https://example.com/b.cog.tif', fetcher);
+    await cache.getOrLoad('https://example.com/b.cog.tif', fetcher);
     expect(mockReadCogMetadata).toHaveBeenCalledTimes(2);
     expect(cache.size).toBe(2);
   });
@@ -54,7 +54,7 @@ describe('CogMetadataCache', () => {
       .mockImplementationOnce(async () => {
         throw new Error('transient parse failure');
       })
-      .mockResolvedValue({ version: 'ok' } as any);
+      .mockResolvedValue({ version: 'ok' } as unknown as Awaited<ReturnType<typeof readCogMetadata>>);
 
     const cache = new CogMetadataCache();
     const fetcher = new RangeFetcher();

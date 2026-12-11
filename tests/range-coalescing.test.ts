@@ -19,7 +19,7 @@ for (let i = 0; i < testBuffer.length; i++) testBuffer[i] = i % 256;
 /** Build a fetch mock that answers ranged slices with 206. */
 function makeFetchMock() {
   const lastRanges: string[] = [];
-  const mockFetch = vi.fn(async (_url: string, init?: any) => {
+  const mockFetch = vi.fn(async (_url: string, init?: RequestInit) => {
     const headers = (init?.headers as Record<string, string>) || {};
     const rangeHeader = headers['Range'] || '';
     lastRanges.push(rangeHeader);
@@ -52,7 +52,7 @@ async function flush(fetcher: RangeFetcher): Promise<void> {
 describe('RangeFetcher coalescing', () => {
   it('without coalescing (default), each fetchRange makes its own request', async () => {
     const { mockFetch } = makeFetchMock();
-    const fetcher = new RangeFetcher(mockFetch as any);
+    const fetcher = new RangeFetcher(mockFetch as unknown as typeof fetch);
 
     const [a, b, c] = await Promise.all([
       fetcher.fetchRange('https://example.com/data.bin', 0n, 99n),
@@ -69,7 +69,7 @@ describe('RangeFetcher coalescing', () => {
 
   it('with coalescing, adjacent ranges merge into one request', async () => {
     const { mockFetch } = makeFetchMock();
-    const fetcher = new RangeFetcher(mockFetch as any);
+    const fetcher = new RangeFetcher(mockFetch as unknown as typeof fetch);
 
     const promises = [
       fetcher.fetchRange('https://example.com/data.bin', 0n, 99n, { coalesceMs: 10 }),
@@ -94,7 +94,7 @@ describe('RangeFetcher coalescing', () => {
 
   it('non-adjacent ranges are not merged', async () => {
     const { mockFetch } = makeFetchMock();
-    const fetcher = new RangeFetcher(mockFetch as any);
+    const fetcher = new RangeFetcher(mockFetch as unknown as typeof fetch);
 
     const promises = [
       fetcher.fetchRange('https://example.com/data.bin', 0n, 99n, { coalesceMs: 10 }),
@@ -109,7 +109,7 @@ describe('RangeFetcher coalescing', () => {
 
   it('ranges whose union exceeds maxCoalescedBytes are not merged', async () => {
     const { mockFetch } = makeFetchMock();
-    const fetcher = new RangeFetcher(mockFetch as any);
+    const fetcher = new RangeFetcher(mockFetch as unknown as typeof fetch);
 
     // Two 40 KiB ranges adjacent: union = 80 KiB > default 64 KiB cap.
     const promises = [
@@ -125,7 +125,7 @@ describe('RangeFetcher coalescing', () => {
 
   it('overlapping ranges are merged', async () => {
     const { mockFetch } = makeFetchMock();
-    const fetcher = new RangeFetcher(mockFetch as any);
+    const fetcher = new RangeFetcher(mockFetch as unknown as typeof fetch);
 
     const promises = [
       fetcher.fetchRange('https://example.com/data.bin', 0n, 150n, { coalesceMs: 10 }),
@@ -140,7 +140,7 @@ describe('RangeFetcher coalescing', () => {
 
   it('passes priority hint to the underlying fetch', async () => {
     const { mockFetch } = makeFetchMock();
-    const fetcher = new RangeFetcher(mockFetch as any);
+    const fetcher = new RangeFetcher(mockFetch as unknown as typeof fetch);
 
     await fetcher.fetchRange('https://example.com/data.bin', 0n, 99n, {
       priority: 'high',

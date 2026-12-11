@@ -92,7 +92,7 @@ interface PendingRange {
   end: number;
   options: RangeFetchOptions;
   resolve: (value: RangeFetchResult | null) => void;
-  reject: (reason?: any) => void;
+  reject: (reason?: unknown) => void;
 }
 
 /** One coalescing batch keyed by URL + ETag. */
@@ -106,7 +106,7 @@ export class RangeFetcher {
   private readonly inFlight = new Map<string, Promise<RangeFetchResult | null>>();
   private readonly queue: Array<{
     resolve: (value: RangeFetchResult | null) => void;
-    reject: (reason?: any) => void;
+    reject: (reason?: unknown) => void;
     fn: () => Promise<RangeFetchResult | null>;
   }> = [];
   private activeCount = 0;
@@ -132,7 +132,7 @@ export class RangeFetcher {
 
   private async runQueued(item: {
     resolve: (value: RangeFetchResult | null) => void;
-    reject: (reason?: any) => void;
+    reject: (reason?: unknown) => void;
     fn: () => Promise<RangeFetchResult | null>;
   }): Promise<void> {
     this.activeCount++;

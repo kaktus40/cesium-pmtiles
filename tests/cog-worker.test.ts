@@ -270,14 +270,16 @@ describe('COG worker decoding + heightmap terrain (Phase 3)', () => {
     const fakeCesium = makeFakeCesium();
     const provider = new CogTerrainProvider({
       url: `${baseUrl}/test_terrain.cog.tif`,
-      cesium: fakeCesium,
+      cesium: fakeCesium as unknown as typeof import('cesium'),
       rangeFetcher: new RangeFetcher(),
       width: 17,
       height: 17,
     });
     await provider.readyPromise;
 
-    const data: any = await provider.requestTileGeometry(0, 0, 0);
+    const data = (await provider.requestTileGeometry(0, 0, 0)) as unknown as {
+      options: { buffer: Float32Array; minimumHeight: number; maximumHeight: number };
+    };
     expect(data).toBeInstanceOf(fakeCesium.HeightmapTerrainData);
     expect(data.options.buffer).toBeInstanceOf(Float32Array);
     expect(data.options.buffer.length).toBe(17 * 17);
@@ -311,14 +313,14 @@ describe('COG worker decoding + heightmap terrain (Phase 3)', () => {
 
   it('caches decoded DEM tiles across terrain requests (counted fetches)', async () => {
     let fetchCount = 0;
-    const countingFetch = (async (input: any, init?: any) => {
+    const countingFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       fetchCount++;
       return fetch(input, init);
     }) as typeof fetch;
     const fetcher = new RangeFetcher(countingFetch);
     const provider = new CogTerrainProvider({
       url: `${baseUrl}/test_terrain.cog.tif`,
-      cesium: makeFakeCesium(),
+      cesium: makeFakeCesium() as unknown as typeof import('cesium'),
       rangeFetcher: fetcher,
       width: 17,
       height: 17,
@@ -332,14 +334,16 @@ describe('COG worker decoding + heightmap terrain (Phase 3)', () => {
 
     // Same tile again: fully served from the height cache.
     fetchCount = 0;
-    const cached: any = await provider.requestTileGeometry(0, 0, 0);
+    const cached = (await provider.requestTileGeometry(0, 0, 0)) as unknown as {
+      options: { buffer: Float32Array };
+    };
     expect(fetchCount).toBe(0);
     expect(cached.options.buffer).toBeInstanceOf(Float32Array);
 
     // With the cache disabled, the same request fetches again.
     const uncached = new CogTerrainProvider({
       url: `${baseUrl}/test_terrain.cog.tif`,
-      cesium: makeFakeCesium(),
+      cesium: makeFakeCesium() as unknown as typeof import('cesium'),
       rangeFetcher: fetcher,
       width: 17,
       height: 17,
@@ -354,7 +358,7 @@ describe('COG worker decoding + heightmap terrain (Phase 3)', () => {
   it('prefetchNeighbors warms same-level terrain neighbours (opt-in)', async () => {
     const provider = new CogTerrainProvider({
       url: `${baseUrl}/test_terrain.cog.tif`,
-      cesium: makeFakeCesium(),
+      cesium: makeFakeCesium() as unknown as typeof import('cesium'),
       rangeFetcher: new RangeFetcher(),
       width: 17,
       height: 17,
@@ -362,8 +366,15 @@ describe('COG worker decoding + heightmap terrain (Phase 3)', () => {
     });
     // Count internal geometry loads per tile coordinate.
     const loads: Array<[number, number, number]> = [];
-    const original = (provider as any).loadTileGeometry.bind(provider);
-    (provider as any).loadTileGeometry = async (x: number, y: number, level: number) => {
+    const internal = provider as unknown as {
+      loadTileGeometry: (
+        x: number,
+        y: number,
+        level: number,
+      ) => Promise<{ options: { buffer: Float32Array } } | undefined>;
+    };
+    const original = internal.loadTileGeometry.bind(provider);
+    internal.loadTileGeometry = async (x: number, y: number, level: number) => {
       loads.push([x, y, level]);
       return original(x, y, level);
     };
@@ -382,7 +393,7 @@ describe('COG worker decoding + heightmap terrain (Phase 3)', () => {
     const decoder = new CogWorkerDecoder(new FakeWorker(new RangeFetcher()));
     const provider = new CogTerrainProvider({
       url: `${baseUrl}/test_terrain.cog.tif`,
-      cesium: fakeCesium,
+      cesium: fakeCesium as unknown as typeof import('cesium'),
       rangeFetcher: new RangeFetcher(),
       width: 17,
       height: 17,
@@ -390,7 +401,9 @@ describe('COG worker decoding + heightmap terrain (Phase 3)', () => {
     });
     await provider.readyPromise;
 
-    const data: any = await provider.requestTileGeometry(0, 0, 0);
+    const data = (await provider.requestTileGeometry(0, 0, 0)) as unknown as {
+      options: { buffer: Float32Array; minimumHeight: number; maximumHeight: number };
+    };
     expect(data).toBeInstanceOf(fakeCesium.HeightmapTerrainData);
     expect(data.options.buffer).toBeInstanceOf(Float32Array);
     expect(data.options.buffer.length).toBe(17 * 17);

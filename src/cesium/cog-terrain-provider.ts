@@ -86,6 +86,16 @@ import {
   scheduleTilePrefetch,
   tileGridBounds,
 } from './tile-prefetch';
+// Type-only Cesium imports (erased at build time): the namespace itself
+// stays dependency-injected via the `cesium` option so consumers can
+// supply any Cesium build (module, UMD global, or test fake).
+import type {
+  Credit,
+  Event as CesiumEvent,
+  HeightmapTerrainData,
+  TileAvailability,
+  TilingScheme,
+} from 'cesium';
 
 /**
  * Options for constructing a CogTerrainProvider.
@@ -94,7 +104,7 @@ export interface CogTerrainProviderOptions {
   /** URL of the single-band numeric DEM COG (.tif / .cog.tif); Float32 recommended. */
   url: string;
   /** Cesium namespace (e.g. `import * as Cesium from 'cesium'`). */
-  cesium: any;
+  cesium: typeof import('cesium');
   /** RangeFetcher instance for HTTP Range requests. */
   rangeFetcher: RangeFetcher;
   /** Heightmap grid width in samples (default: 65). */
@@ -197,18 +207,18 @@ export interface CogTerrainProviderOptions {
  */
 export class CogTerrainProvider {
   readonly url: string;
-  readonly cesium: any;
+  readonly cesium: typeof import('cesium');
   readonly rangeFetcher: RangeFetcher;
   /** Heightmap grid width in samples per tile. */
   readonly width: number;
   /** Heightmap grid height in samples per tile. */
   readonly height: number;
-  readonly tilingScheme: any;
-  readonly errorEvent: any;
-  readonly credit: any;
+  readonly tilingScheme: TilingScheme;
+  readonly errorEvent: CesiumEvent;
+  readonly credit: Credit | undefined;
   readonly hasWaterMask = false;
   readonly hasVertexNormals = false;
-  readonly availability: any;
+  readonly availability: TileAvailability;
   ready = false;
   readonly readyPromise: Promise<boolean>;
   /** Off-main-thread tile decoder when Phase 3 worker mode is enabled. */
@@ -426,12 +436,16 @@ export class CogTerrainProvider {
    * @returns `HeightmapTerrainData`, or `undefined` when the tile does not
    *          intersect the COG extent (Cesium then falls back gracefully).
    */
-  async requestTileGeometry(x: number, y: number, level: number): Promise<any> {
+  async requestTileGeometry(
+    x: number,
+    y: number,
+    level: number,
+  ): Promise<HeightmapTerrainData | undefined> {
     this._stats.recordRequest();
     if (this.adaptiveQuality?.isCapped(level)) {
       this._stats.recordAdaptiveCappedRequest();
     }
-    let result: any;
+    let result: HeightmapTerrainData | undefined;
     try {
       result = await this.loadTileGeometry(x, y, level);
     } catch (err) {
@@ -465,7 +479,11 @@ export class CogTerrainProvider {
    * quality enabled (2.3) each geometry load is measured and slow
    * loads lower the served level cap for subsequent requests.
    */
-  private async loadTileGeometry(x: number, y: number, level: number): Promise<any> {
+  private async loadTileGeometry(
+    x: number,
+    y: number,
+    level: number,
+  ): Promise<HeightmapTerrainData | undefined> {
     const aq = this.adaptiveQuality;
     if (!aq) return this.loadTileGeometryNow(x, y, level);
     try {
@@ -476,7 +494,11 @@ export class CogTerrainProvider {
   }
 
   /** Uncached-on-entry geometry load (internal tiles still use the height cache). */
-  private async loadTileGeometryNow(x: number, y: number, level: number): Promise<any> {
+  private async loadTileGeometryNow(
+    x: number,
+    y: number,
+    level: number,
+  ): Promise<HeightmapTerrainData | undefined> {
     if (!this.ready) {
       await this.readyPromise;
     }
@@ -618,7 +640,14 @@ export class CogTerrainProvider {
       if (!Number.isFinite(buffer[i])) buffer[i] = fill;
     }
 
-    return new Cesium.HeightmapTerrainData({
+    // Cesium ≥ 1.148 types dropped `minimumHeight`/`maximumHeight`
+    // from HeightmapTerrainData options (its runtime ignores them
+    // for Float32 buffers, whose values carry the heights directly);
+    // older runtimes still accept them as height-range metadata, so
+    // keep passing them through an explicitly extended options type.
+    const heightmapOptions: ConstructorParameters<
+      typeof Cesium.HeightmapTerrainData
+    >[0] & { minimumHeight: number; maximumHeight: number } = {
       buffer,
       width: this.width,
       height: this.height,
@@ -626,7 +655,8 @@ export class CogTerrainProvider {
       maximumHeight: maxHeight,
       childTileMask: 15,
       createdByUpsampling: false,
-    });
+    };
+    return new Cesium.HeightmapTerrainData(heightmapOptions);
   }
 
   /**

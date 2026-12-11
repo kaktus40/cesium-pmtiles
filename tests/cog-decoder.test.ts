@@ -382,12 +382,12 @@ describe('COG decoder (test_imagery.cog.tif over HTTP Range)', () => {
         east: Math.PI,
         north: 1.4849,
       };
-      tileXYToRectangle(): any {
+      tileXYToRectangle(): { west: number; south: number; east: number; north: number } {
         return this.rectangle;
       }
     }
     const rad2deg = 180 / Math.PI;
-    const fakeCesium: any = {
+    const fakeCesium = {
       WebMercatorTilingScheme: FakeTilingScheme,
       Rectangle: {
         fromDegrees: (west: number, south: number, east: number, north: number) => ({
@@ -400,13 +400,13 @@ describe('COG decoder (test_imagery.cog.tif over HTTP Range)', () => {
       Event: class {
         addEventListener(): void {}
       },
-    };
+    } as unknown as typeof import('cesium');
     const provider = new CogImageryProvider({
       redUrl: `${baseUrl}/test_s2_red.cog.tif`,
       greenUrl: `${baseUrl}/test_s2_green.cog.tif`,
       blueUrl: `${baseUrl}/test_s2_blue.cog.tif`,
       uint16StretchMax: 3000,
-      cesium: fakeCesium,
+      cesium: fakeCesium as unknown as typeof import('cesium'),
       rangeFetcher: new RangeFetcher(),
     });
     await provider.readyPromise;
@@ -441,12 +441,12 @@ describe('COG decoder (test_imagery.cog.tif over HTTP Range)', () => {
     // bounds (by ~1e-7 degrees per edge).
     class FakeTilingScheme {
       readonly rectangle = { west: -Math.PI, south: -1.4849, east: Math.PI, north: 1.4849 };
-      tileXYToRectangle(): any {
+      tileXYToRectangle(): { west: number; south: number; east: number; north: number } {
         return this.rectangle;
       }
     }
     const rad2deg = 180 / Math.PI;
-    const fakeCesium: any = {
+    const fakeCesium = {
       WebMercatorTilingScheme: FakeTilingScheme,
       Rectangle: {
         fromDegrees: (west: number, south: number, east: number, north: number) => ({
@@ -459,10 +459,10 @@ describe('COG decoder (test_imagery.cog.tif over HTTP Range)', () => {
       Event: class {
         addEventListener(): void {}
       },
-    };
+    } as unknown as typeof import('cesium');
     const provider = new CogImageryProvider({
       url: `${baseUrl}/test_webp.tif`,
-      cesium: fakeCesium,
+      cesium: fakeCesium as unknown as typeof import('cesium'),
       rangeFetcher: new RangeFetcher(),
     });
     await provider.readyPromise;

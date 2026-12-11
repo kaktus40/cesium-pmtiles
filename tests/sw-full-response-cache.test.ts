@@ -4,9 +4,8 @@
  * requests for the same tile or metadata resource are served from the
  * router cache without re-fetching, re-decompressing, or re-serialising.
  */
-import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Compression, TileType, zxyToTileId } from '../src/core';
+import { TileType, zxyToTileId } from '../src/core';
 import { ShardedPMTilesSource } from '../src/core/sharded-source';
 import { PMTilesSwRouter } from '../src/sw/pmtiles-sw-router';
 import { buildPMTilesBuffer } from './helpers/pmtiles-builder';

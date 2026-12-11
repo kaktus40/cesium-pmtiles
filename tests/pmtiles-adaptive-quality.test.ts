@@ -42,9 +42,14 @@ function rangeFetchMock(
   });
 }
 
-const savedCreateImageBitmap = (globalThis as any).createImageBitmap;
+/** Typed view over host globals stubbed by these tests (absent in Node). */
+const stubbedGlobals = globalThis as unknown as {
+  createImageBitmap?: unknown;
+};
+
+const savedCreateImageBitmap = stubbedGlobals.createImageBitmap;
 afterEach(() => {
-  (globalThis as any).createImageBitmap = savedCreateImageBitmap;
+  stubbedGlobals.createImageBitmap = savedCreateImageBitmap;
   vi.restoreAllMocks();
 });
 
@@ -157,12 +162,13 @@ function terrainCesium() {
 
 describe('PMTilesImageryProvider adaptive quality', () => {
   it('caps maximumLevel from init timing and serves deeper requests from the ancestor', async () => {
-    (globalThis as any).createImageBitmap = vi.fn(async () => ({
+    const createImageBitmapMock = vi.fn(async () => ({
       width: 256,
       height: 256,
       close: vi.fn(),
     }));
-    const decode = () => (globalThis as any).createImageBitmap.mock.calls.length;
+    stubbedGlobals.createImageBitmap = createImageBitmapMock;
+    const decode = () => createImageBitmapMock.mock.calls.length;
     const clock = { now: 0 };
     const slow = { on: true };
 
@@ -180,8 +186,8 @@ describe('PMTilesImageryProvider adaptive quality', () => {
     );
     const provider = new PMTilesImageryProvider({
       source,
-      cesium: imageryCesium(),
-      tilingScheme: { rectangle: { west: -Math.PI, south: -1.4849, east: Math.PI, north: 1.4849 } },
+      cesium: imageryCesium() as unknown as typeof import('cesium'),
+      tilingScheme: { rectangle: { west: -Math.PI, south: -1.4849, east: Math.PI, north: 1.4849 } } as unknown as import('cesium').TilingScheme,
       maximumLevel: 4,
       adaptiveQuality: controller,
     });
@@ -200,8 +206,9 @@ describe('PMTilesImageryProvider adaptive quality', () => {
     // cached bitmap object, no second decode, no level-4 entry.
     expect(bitmap).toBe(warm);
     expect(decode()).toBe(1);
-    expect((provider as any).bitmapCache.get('2/1/1')).toBeDefined();
-    expect((provider as any).bitmapCache.get('4/5/5')).toBeUndefined();
+    const bitmapCache = (provider as unknown as { bitmapCache: Map<string, unknown> }).bitmapCache;
+    expect(bitmapCache.get('2/1/1')).toBeDefined();
+    expect(bitmapCache.get('4/5/5')).toBeUndefined();
 
     // Another deep tile inside the same ancestor reuses it too.
     await provider.requestImage(4, 6, 4);
@@ -210,7 +217,7 @@ describe('PMTilesImageryProvider adaptive quality', () => {
   });
 
   it('without the option: no controller, configured maximumLevel untouched', async () => {
-    (globalThis as any).createImageBitmap = vi.fn(async () => ({
+    stubbedGlobals.createImageBitmap = vi.fn(async () => ({
       width: 256,
       height: 256,
       close: vi.fn(),
@@ -221,8 +228,8 @@ describe('PMTilesImageryProvider adaptive quality', () => {
     );
     const provider = new PMTilesImageryProvider({
       source,
-      cesium: imageryCesium(),
-      tilingScheme: { rectangle: { west: -Math.PI, south: -1.4849, east: Math.PI, north: 1.4849 } },
+      cesium: imageryCesium() as unknown as typeof import('cesium'),
+      tilingScheme: { rectangle: { west: -Math.PI, south: -1.4849, east: Math.PI, north: 1.4849 } } as unknown as import('cesium').TilingScheme,
       maximumLevel: 7,
     });
     await provider.readyPromise;
@@ -248,7 +255,7 @@ describe('PMTilesTerrainProvider adaptive quality', () => {
     );
     const provider = new PMTilesTerrainProvider({
       source,
-      cesium: terrainCesium(),
+      cesium: terrainCesium() as unknown as typeof import('cesium'),
       maximumLevel: 10,
       adaptiveQuality: controller,
     });
@@ -284,7 +291,7 @@ describe('PMTilesTerrainProvider adaptive quality', () => {
       { url: 'https://cdn.example/terrain.pmtiles', tileFormat: 'terrain', tileCacheSize: 0 },
       { fetchImpl: rangeFetchMock(archiveBytes) as unknown as typeof fetch },
     );
-    const provider = new PMTilesTerrainProvider({ source, cesium: terrainCesium() });
+    const provider = new PMTilesTerrainProvider({ source, cesium: terrainCesium() as unknown as typeof import('cesium') });
     await provider.readyPromise;
     expect(provider.adaptiveQuality).toBeUndefined();
     // Deepest published availability level is 1.
