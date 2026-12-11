@@ -21,6 +21,10 @@ Streamed directly from static files over HTTP `Range` (`206`):
 
 All layers are generated at **zoom level 18** for consistent ortho draping on buildings.
 
+![Paris 3D demo screencast — orbiting the Eiffel Tower over streamed PMTiles terrain, imagery and 3D buildings](docs/assets/paris-demo.gif)
+
+*Live capture of the demo above (headless Chromium, local dataset): the camera orbits and descends over the Eiffel Tower while Cesium streams terrain, 15 cm ortho imagery and 3D Tiles buildings by HTTP `Range` — note the HUD counters (256 HTTP requests ≈ 14 MB) in Mode A. Regenerate with `npm run build && npm run capture:gif` (requires `ffmpeg`; see `examples/capture-demo-gif.mjs`).*
+
 ---
 
 ## How It Works

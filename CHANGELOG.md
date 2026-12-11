@@ -34,6 +34,9 @@ committed on `main` after `0.4.0`.
   root and `pmtiles` entries.
 - Demo: `?workerPool=auto` sizes the COG worker pool from
   `navigator.hardwareConcurrency` (clamped 1..4, default 2).
+- Animated README screencast (`docs/assets/paris-demo.gif`, Paris 3D orbit)
+  with a reproducible capture script (`npm run capture:gif`, needs
+  `ffmpeg`).
 - CI/release safety nets: per-entry bundle size budgets in
   `npm run test:bundle` (wired into CI and the release workflow before
   publish), Dependabot (weekly npm + GitHub Actions), committed browser

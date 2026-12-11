@@ -75,6 +75,7 @@
     "smoke:browser": "node examples/smoke/playground-smoke.mjs && node examples/smoke/viewer-knobs-smoke.mjs",
     "benchmark": "node examples/benchmarks/compare.mjs",
     "benchmark:browser": "node examples/benchmarks/browser-benchmark.mjs",
+    "capture:gif": "node examples/capture-demo-gif.mjs",
     "prepublishOnly": "npm run typecheck && npm test && npm run lint && npm run build"
   },
   "peerDependencies": {
