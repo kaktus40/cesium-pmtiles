@@ -69,9 +69,7 @@ In production, you do **not** need Node.js running. Simply upload your static fi
 - **Apache / shared hosting**: copy [deploy/.htaccess](../deploy/.htaccess) into the folder containing your `.pmtiles` files.
 - **Nginx**: include the location block from [deploy/nginx.conf](../deploy/nginx.conf) inside your `server { ... }` block.
 - **Object Storage (Amazon S3, Cloudflare R2, MinIO)**: configure CORS to allow `Range`, `If-None-Match`, `If-Modified-Since` and expose `Content-Range`, `Content-Length`, `Accept-Ranges`, `ETag`.
-- **GitHub Pages**: [pages.yml](../.github/workflows/pages.yml) deploys the demo in two variants, separated by size (each file must stay `< 100 MB` and the total site `< 1 GB`):
-  - **Default (push to `main`) — lightweight COG site (~25 MB):** Phase 2 (`cog.html`), Phase 3 (`phase3.html`) and the Playground, with the small synthetic COG fixtures, `dist/` and the Cesium assets. Sentinel-2 imagery streams remotely, so the COG examples are fully functional.
-  - **Full site (manual opt-in) — adds Phase 1:** the 726 MB Paris PMTiles dataset (`examples/pmtiles_demo/`, ~97% of the weight) plus `paris.html`. Trigger a *manual* workflow run and tick `include_paris_dataset`. On the lightweight site the demo index detects the missing dataset and marks the Phase 1 card "local only" instead of linking to a 404; locally, `serve-demo.mjs` always serves the full demo (the dataset stays tracked in git for that purpose).
+- **GitHub Pages**: [pages.yml](../.github/workflows/pages.yml) automatically deploys the Paris demo (each file must stay `< 100 MB` and total site size `< 1 GB`).
 
 ### Verify HTTP `Range` support on your server
 Run this command in a terminal (replace with your URL):

@@ -4,11 +4,6 @@ on:
   push:
     branches: ['main']
   workflow_dispatch:
-    inputs:
-      include_paris_dataset:
-        description: 'Include the 726 MB Paris PMTiles dataset + Phase 1 page (full site ~750 MB instead of the ~25 MB COG-light site)'
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -36,26 +31,14 @@ jobs:
       - run: npm run build
 
       - name: Assemble GitHub Pages site
-        env:
-          # Push builds publish the COG-light site (~25 MB: COG fixtures +
-          # dist + Cesium). The full site additionally copies the 726 MB
-          # Paris PMTiles dataset and the Phase 1 page; opt in via a manual
-          # workflow_dispatch with include_paris_dataset=true. The demo
-          # index detects the missing dataset and marks Phase 1 "local only".
-          INCLUDE_PARIS_DATASET: ${{ inputs.include_paris_dataset }}
         run: |
           mkdir -p _site/dist _site/data _site/cesium _site/cog
           cp examples/cesium-demo/index.html _site/index.html
           cp examples/cesium-demo/viewer.html _site/viewer.html
+          cp examples/cesium-demo/paris.html _site/paris.html
           cp examples/cesium-demo/cog.html _site/cog.html
           cp examples/cesium-demo/phase3.html _site/phase3.html
           cp examples/cesium-demo/playground.html _site/playground.html
-          if [ "$INCLUDE_PARIS_DATASET" = "true" ]; then
-            echo "Full site: including the Paris PMTiles dataset (Phase 1)."
-            cp examples/cesium-demo/paris.html _site/paris.html
-          else
-            echo "Light site: Paris dataset omitted (Phase 1 is local-only; enable via workflow_dispatch input)."
-          fi
           # Only the COG fixtures the demo pages actually reference — an
           # explicit allowlist, deliberately NOT a glob. Everything too big
           # or unneeded for Pages stays out of the published site:
@@ -67,12 +50,9 @@ jobs:
           #     repository only, where the 100 MB per-file limit applies
           #     but the Pages size budget does not.
           # Real public COGs (Sentinel-2) are streamed remotely by the demo,
-          # never bundled. examples/pmtiles_demo/ (~726 MB) is copied ONLY
-          # for the full site (workflow_dispatch input above): it alone is
-          # ~97% of the light site's weight and 3/4 of the 1 GiB Pages
-          # budget, while the COG pages (Sentinel-2 remote + the fixtures
-          # below) run without it. The dataset stays tracked in git for
-          # the local Phase 1 demo (serve-demo.mjs).
+          # never bundled. NOTE: examples/pmtiles_demo/ (~726 MB) IS copied
+          # below because the Phase 1 page cannot run without it; it fits
+          # the 1 GiB Pages budget together with the Cesium assets.
           cp examples/COG/test_imagery.cog.tif _site/cog/
           cp examples/COG/test_terrain.cog.tif _site/cog/
           cp examples/COG/test_terrain_int16_demo.cog.tif _site/cog/
@@ -81,9 +61,7 @@ jobs:
           cp examples/COG/test_webp.tif _site/cog/
           cp dist/pmtiles-sw.js _site/pmtiles-sw.js
           cp -r dist/* _site/dist/
-          if [ "$INCLUDE_PARIS_DATASET" = "true" ]; then
-            cp -r examples/pmtiles_demo/* _site/data/
-          fi
+          cp -r examples/pmtiles_demo/* _site/data/
           # Local CesiumJS assets for a fully static / air-gapped-ready demo (no CDN, no ion).
           cp node_modules/cesium/Build/Cesium/Cesium.js _site/cesium/
           cp -r node_modules/cesium/Build/Cesium/Widgets _site/cesium/Widgets

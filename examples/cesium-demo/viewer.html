@@ -261,13 +261,6 @@
       // any `?cog*=` parameter) and Phase 3 (`?worker=1` on top of Phase 2).
       // Colour the badge by phase so the current mode is obvious before
       // Cesium has even loaded.
-      // Light Pages deployments omit the Paris dataset (see pages.yml):
-      // when it is absent, drop the Phase 1 HUD link instead of 404ing.
-      fetch('data/terrain_1m_z18.pmtiles', { method: 'HEAD' })
-        .then((r) => {
-          if (!r.ok) document.querySelector('#pageLinks a[href="paris.html"]')?.remove();
-        })
-        .catch(() => {});
       const phaseBadgeEl = document.getElementById('phaseBadge');
       const isCogMode = Boolean(cogUrl || cogTerrainUrl || cogBandsMode);
       const isPhase3 = isCogMode && cogWorkerEnabled;
