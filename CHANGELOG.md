@@ -10,10 +10,9 @@ Trusted Publishing with `--provenance`). Note that npm only ever carried
 `0.3.0` version bump existed in git but were superseded before publication
 (their changes are folded into `0.2.1` / `0.3.1` below).
 
-## [Unreleased]
+## [0.4.1] — 2026-12-11
 
-Not yet released; cuts will ship as the next minor/patch. Changes below are
-committed on `main` after `0.4.0`.
+Changes committed on `main` after `0.4.0`.
 
 ### Added
 
