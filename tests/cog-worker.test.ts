@@ -351,6 +351,32 @@ describe('COG worker decoding + heightmap terrain (Phase 3)', () => {
     expect(fetchCount).toBe(firstRequests);
   });
 
+  it('prefetchNeighbors warms same-level terrain neighbours (opt-in)', async () => {
+    const provider = new CogTerrainProvider({
+      url: `${baseUrl}/test_terrain.cog.tif`,
+      cesium: makeFakeCesium(),
+      rangeFetcher: new RangeFetcher(),
+      width: 17,
+      height: 17,
+      prefetchNeighbors: true,
+    });
+    // Count internal geometry loads per tile coordinate.
+    const loads: Array<[number, number, number]> = [];
+    const original = (provider as any).loadTileGeometry.bind(provider);
+    (provider as any).loadTileGeometry = async (x: number, y: number, level: number) => {
+      loads.push([x, y, level]);
+      return original(x, y, level);
+    };
+    await provider.readyPromise;
+
+    await provider.requestTileGeometry(0, 0, 0);
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+    // Level 0 geographic grid is 2x1: only the east neighbour exists.
+    expect(loads).toContainEqual([1, 0, 0]);
+    expect(loads).toHaveLength(2);
+    provider.dispose();
+  });
+
   it('serves heightmap terrain decoded through the worker', async () => {
     const fakeCesium = makeFakeCesium();
     const decoder = new CogWorkerDecoder(new FakeWorker(new RangeFetcher()));
