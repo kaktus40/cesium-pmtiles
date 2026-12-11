@@ -51,9 +51,10 @@ jobs:
       - name: Unit tests
         run: npm test
 
-      # IMPROVEMENTS 4.2: src/core coverage floors live in vitest.config.ts
-      # (lines/functions/statements >= 80%, branches >= 70%).
-      - name: Coverage (src/core)
+      # Coverage floors live in vitest.config.ts (per-glob thresholds:
+      # src/core lines/functions/statements >= 80%, branches >= 70%;
+      # src/cesium >= 85%/90%/75% since follow-up item 5).
+      - name: Coverage (src/core + src/cesium)
         run: npm run test:coverage
 
       - name: Build library
