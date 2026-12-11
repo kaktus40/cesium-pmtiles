@@ -43,9 +43,21 @@
  *     the main-thread fetcher is not shared. Metadata jobs let providers
  *     parse headers in the worker too; tile jobs then omit the metadata
  *     (sent once per URL, cached worker-side — see above).
+ *   - `rgba` jobs go one step further: the worker decodes the overlapping
+ *     internal tiles (through its own long-lived `CogTileSampleCache`,
+ *     keyed by its `RangeFetcher`) *and* runs the per-pixel resampling
+ *     (`composeRasterTile` in `cog-rasterize.ts`), returning final RGBA
+ *     bytes. The main thread then only wraps them in an `ImageBitmap`.
+ *     The interleaved native coordinates cross as a transferred copy
+ *     (the caller's array stays intact for reuse/fallback).
+ *   - Concurrency across workers is the pool's job (`cog-worker-pool.ts`):
+ *     a single worker still serialises CPU-bound decode+compose, so
+ *     providers can be given a {@link CogWorkerPool} that spreads jobs
+ *     over several workers (least-busy first). Each pool child is a full
+ *     `CogWorkerDecoder` with its own send-once metadata tracking, so
+ *     the protocol above holds per worker.
  */
 
-import { decodeCogTileFloat32, decodeCogTileSamples, readCogMetadata } from './cog-decoder';
 import {
   CogOverview,
   DecodedFloatTile,
@@ -53,10 +65,50 @@ import {
   SampleFormat,
   TiffMetadata,
 } from './cog-types';
-import { RangeFetcher } from './range-fetcher';
+import type { RasterSourceSpec } from './cog-rasterize';
 
-/** Which COG task a worker job runs (metadata parse or tile decode). */
-export type CogWorkerJobKind = 'samples' | 'float32' | 'metadata';
+/** Which COG task a worker job runs (metadata parse, tile decode, or full RGBA compose). */
+export type CogWorkerJobKind = 'samples' | 'float32' | 'metadata' | 'rgba';
+
+/**
+ * One source COG of an `rgba` job, as sent over the wire. `metadata` may
+ * be omitted after the first job for a URL (send-once, cached worker-side
+ * per `RangeFetcher` — same rule as tile jobs).
+ */
+export interface CogWorkerRgbaSource {
+  /** COG URL (the worker fetches it with its own RangeFetcher). */
+  url: string;
+  /** Parsed metadata; omitted once this worker has seen this exact object. */
+  metadata?: TiffMetadata;
+  /** Reduced-resolution level to sample (undefined = full resolution). */
+  overview?: CogOverview;
+  /** Lon/lat fallback bounds when the COG carries no georeferencing. */
+  fallbackBounds?: { west: number; south: number; east: number; north: number };
+}
+
+/**
+ * Parameters of a full RGBA compose (`CogWorkerDecoder.composeRgba`):
+ * decode every overlapping internal tile of each source and resample
+ * them into one output tile, entirely in the worker.
+ */
+export interface CogWorkerComposeParams {
+  /** 1 source (`mode: 'single'`) or 3 single-band sources R,G,B (`mode: 'bands'`). */
+  sources: RasterSourceSpec[];
+  /** Composition mode (see `sources`). */
+  mode: 'single' | 'bands';
+  /**
+   * Interleaved native-CRS (x, y) per output pixel, row-major, length
+   * `outputWidth * outputHeight * 2`. A copy is transferred to the
+   * worker; the caller's array is never detached.
+   */
+  nativeCoords: Float32Array;
+  /** Output tile width in pixels (e.g. 256). */
+  outputWidth: number;
+  /** Output tile height in pixels (e.g. 256). */
+  outputHeight: number;
+  /** Stretch ceiling for >8-bit samples (see `sampleToByte`). */
+  uint16StretchMax: number;
+}
 
 /**
  * One decode job sent to the worker: decode the internal COG tile whose
@@ -84,6 +136,22 @@ export interface CogWorkerDecodeRequest {
   tileX: number;
   /** Y position in pixels of the internal tile within the chosen level. */
   tileY: number;
+  /** Source COGs (`rgba` jobs only): 1 in single mode, 3 (R,G,B) in bands mode. */
+  sources?: CogWorkerRgbaSource[];
+  /** Composition mode (`rgba` jobs only). */
+  mode?: 'single' | 'bands';
+  /**
+   * Native coordinates as a standalone `ArrayBuffer` of Float32 pairs
+   * (`rgba` jobs only). Sent as a transferred copy — see
+   * {@link CogWorkerComposeParams.nativeCoords}.
+   */
+  nativeCoords?: ArrayBuffer;
+  /** Output tile width in pixels (`rgba` jobs only). */
+  outputWidth?: number;
+  /** Output tile height in pixels (`rgba` jobs only). */
+  outputHeight?: number;
+  /** Stretch ceiling for >8-bit samples (`rgba` jobs only). */
+  uint16StretchMax?: number;
 }
 
 /**
@@ -140,131 +208,49 @@ export interface CogWorkerLike {
   terminate?: () => void;
 }
 
-/**
- * Return a typed array's bytes as a transferable `ArrayBuffer`, copying
- * only when necessary.
- *
- * Decoders allocate a fresh buffer per tile, so in the common case the
- * typed array spans its whole (non-shared) buffer at offset 0 and that
- * buffer can be transferred directly — zero copy. When the typed array is
- * a view into a larger buffer (offset or trailing bytes), fall back to
- * copying just its bytes into a standalone buffer.
- */
-function toTransferableBuffer(
-  data: Uint8Array | Int8Array | Uint16Array | Int16Array | Uint32Array | Int32Array | Float32Array | Float64Array,
-): ArrayBuffer {
-  if (
-    data.byteOffset === 0 &&
-    data.buffer.byteLength === data.byteLength &&
-    data.buffer instanceof ArrayBuffer
-  ) {
-    return data.buffer;
-  }
-  const copy = new ArrayBuffer(data.byteLength);
-  new Uint8Array(copy).set(
-    new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
-  );
-  return copy;
-}
+export { runCogWorkerJob } from './cog-worker-job';
 
-/**
- * Worker-side metadata cache, keyed by the job's `RangeFetcher` (the real
- * worker entry uses one long-lived fetcher, so its cache persists for the
- * worker's lifetime; test doubles behave the same per fetcher instance).
- * A `WeakMap` keeps the cache's lifetime tied to the fetcher's.
- */
-const metadataCacheByFetcher = new WeakMap<RangeFetcher, Map<string, TiffMetadata>>();
-
-/** Get (creating on first use) the metadata cache belonging to `rangeFetcher`. */
-function metadataCacheFor(rangeFetcher: RangeFetcher): Map<string, TiffMetadata> {
-  let cache = metadataCacheByFetcher.get(rangeFetcher);
-  if (!cache) {
-    cache = new Map();
-    metadataCacheByFetcher.set(rangeFetcher, cache);
-  }
-  return cache;
-}
-
-/**
- * Execute one decode job (worker side). Never throws: failures are returned
- * as `{ ok: false, error }` so the worker entry can simply post the result.
- *
- * @param request — job description (URL, metadata, tile position, kind).
- * @param rangeFetcher — the worker-local RangeFetcher used for tile reads.
- * @returns the response payload; transfer `response.data` when posting it.
- */
-export async function runCogWorkerJob(
-  request: CogWorkerDecodeRequest,
-  rangeFetcher: RangeFetcher,
-): Promise<CogWorkerDecodeResponse> {
-  try {
-    const metadataCache = metadataCacheFor(rangeFetcher);
-    if (request.kind === 'metadata') {
-      const metadata = await readCogMetadata(request.url, rangeFetcher);
-      metadataCache.set(request.url, metadata);
-      return { id: request.id, ok: true, kind: request.kind, metadata };
-    }
-    // Tile jobs normally carry metadata once per URL (the client omits it
-    // afterwards); fall back to the cached copy, and refresh the cache
-    // whenever a job does carry a (possibly newer) metadata object.
-    if (request.metadata) {
-      metadataCache.set(request.url, request.metadata);
-    }
-    const metadata = request.metadata ?? metadataCache.get(request.url);
-    if (!metadata) {
-      throw new Error(`COG worker ${request.kind} job ${request.id} is missing TIFF metadata.`);
-    }
-    if (request.kind === 'float32') {
-      const tile: DecodedFloatTile = await decodeCogTileFloat32(
-        request.url,
-        rangeFetcher,
-        metadata,
-        request.tileX,
-        request.tileY,
-        request.overview,
-      );
-      return {
-        id: request.id,
-        ok: true,
-        kind: request.kind,
-        width: tile.width,
-        height: tile.height,
-        data: toTransferableBuffer(tile.heights),
-      };
-    }
-    const tile: DecodedSamplesTile = await decodeCogTileSamples(
-      request.url,
-      rangeFetcher,
-      metadata,
-      request.tileX,
-      request.tileY,
-      request.overview,
-    );
-    return {
-      id: request.id,
-      ok: true,
-      kind: request.kind,
-      width: tile.width,
-      height: tile.height,
-      samplesPerPixel: tile.samplesPerPixel,
-      bitsPerSample: tile.bitsPerSample,
-      sampleFormat: tile.sampleFormat,
-      data: toTransferableBuffer(tile.data),
-    };
-  } catch (err) {
-    return {
-      id: request.id,
-      ok: false,
-      kind: request.kind,
-      error: err instanceof Error ? err.message : String(err),
-    };
-  }
-}
 
 /** Pending job callbacks, keyed by correlation id. */
 interface PendingJob {
   resolve: (response: CogWorkerDecodeResponse) => void;
   reject: (reason: Error) => void;
+}
+
+/**
+ * Common surface of a COG decode client usable by the Cesium providers:
+ * a single-worker {@link CogWorkerDecoder} or a multi-worker
+ * {@link CogWorkerPool} (`cog-worker-pool.ts`). Providers accept this
+ * interface so callers can parallelise decode+compose across workers
+ * without changing provider code.
+ */
+export interface CogWorkerDecoderLike {
+  /** Decode one internal tile into raw typed samples (see `decodeCogTileSamples`). */
+  decodeSamples(
+    url: string,
+    metadata: TiffMetadata,
+    tileX: number,
+    tileY: number,
+    overview?: CogOverview,
+  ): Promise<DecodedSamplesTile>;
+  /** Decode one Float32 elevation tile (see `decodeCogTileFloat32`). */
+  decodeFloat32(
+    url: string,
+    metadata: TiffMetadata,
+    tileX: number,
+    tileY: number,
+    overview?: CogOverview,
+  ): Promise<DecodedFloatTile>;
+  /** Parse one COG's header/metadata in the worker (see `readCogMetadata`). */
+  readMetadata(url: string): Promise<TiffMetadata>;
+  /**
+   * Full RGBA compose in the worker: decode the overlapping internal
+   * tiles of every source and resample them into RGBA bytes, returning
+   * transferable-ready `Uint8ClampedArray` bytes (4 per output pixel).
+   */
+  composeRgba(params: CogWorkerComposeParams): Promise<Uint8ClampedArray<ArrayBuffer>>;
+  /** Release the underlying worker(s); the client must not be used afterwards. */
+  dispose(): void;
 }
 
 /**
@@ -274,7 +260,7 @@ interface PendingJob {
  * (`decodeCogTileSamples` / `decodeCogTileFloat32`), so providers can swap
  * the main-thread path for this client without other changes.
  */
-export class CogWorkerDecoder {
+export class CogWorkerDecoder implements CogWorkerDecoderLike {
   private readonly worker: CogWorkerLike;
   private readonly pending = new Map<number, PendingJob>();
   private nextId = 1;
@@ -322,8 +308,11 @@ export class CogWorkerDecoder {
     return metadata;
   }
 
-  /** Send one job and await its response payload. */
-  private send(request: Omit<CogWorkerDecodeRequest, 'id'>): Promise<CogWorkerDecodeResponse> {
+  /** Send one job and await its response payload, optionally transferring buffers. */
+  private send(
+    request: Omit<CogWorkerDecodeRequest, 'id'>,
+    transfer?: Transferable[],
+  ): Promise<CogWorkerDecodeResponse> {
     if (this.disposed) {
       return Promise.reject(new Error('CogWorkerDecoder has been disposed.'));
     }
@@ -332,7 +321,7 @@ export class CogWorkerDecoder {
       this.pending.set(id, { resolve, reject });
     });
     try {
-      this.worker.postMessage({ ...request, id });
+      this.worker.postMessage({ ...request, id }, transfer);
     } catch (err) {
       this.pending.delete(id);
       return Promise.reject(err instanceof Error ? err : new Error(String(err)));
@@ -418,6 +407,48 @@ export class CogWorkerDecoder {
       sourceWidth: response.width ?? 0,
       sourceHeight: response.height ?? 0,
     };
+  }
+
+  /**
+   * Compose one output tile's RGBA bytes entirely in the worker: the
+   * worker decodes the overlapping internal tiles of each source (its
+   * own sample cache) and runs the per-pixel resampling, so neither the
+   * Range fetches nor the bilinear loop touch the main thread. Result
+   * bytes are byte-identical to running `loadSourceTiles` +
+   * `composeRasterTile` locally with the same parameters.
+   *
+   * The native coordinates are copied once and the copy's buffer is
+   * transferred (zero-copy handover worker-side); `params.nativeCoords`
+   * itself is never detached and stays usable by the caller.
+   *
+   * @param params — sources, mode, native coordinates and output size.
+   * @returns RGBA bytes, `outputWidth * outputHeight * 4` long.
+   */
+  async composeRgba(params: CogWorkerComposeParams): Promise<Uint8ClampedArray<ArrayBuffer>> {
+    const coordsCopy = params.nativeCoords.slice();
+    const coordsBuffer = coordsCopy.buffer as ArrayBuffer;
+    const sources: CogWorkerRgbaSource[] = params.sources.map((s) => ({
+      url: s.url,
+      metadata: this.metadataToSend(s.url, s.metadata),
+      ...(s.overview ? { overview: s.overview } : {}),
+      ...(s.fallbackBounds ? { fallbackBounds: s.fallbackBounds } : {}),
+    }));
+    const response = await this.send(
+      {
+        kind: 'rgba',
+        url: params.sources[0]?.url ?? '',
+        tileX: 0,
+        tileY: 0,
+        sources,
+        mode: params.mode,
+        nativeCoords: coordsBuffer,
+        outputWidth: params.outputWidth,
+        outputHeight: params.outputHeight,
+        uint16StretchMax: params.uint16StretchMax,
+      },
+      [coordsBuffer],
+    );
+    return new Uint8ClampedArray(response.data as ArrayBuffer);
   }
 
   /**

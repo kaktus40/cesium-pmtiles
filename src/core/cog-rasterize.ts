@@ -1,5 +1,5 @@
 /**
- * @module cesium/cog-rasterizer
+ * @module core/cog-rasterize
  *
  * Purpose:
  *   Renders one Cesium imagery tile (256x256 RGBA) from decoded COG sample
@@ -9,6 +9,11 @@
  *   bands). This is the piece that makes projected COGs work in Cesium's
  *   WebMercator tile grid: every output pixel is converted lon/lat ->
  *   native CRS metres -> COG pixel coordinates and bilinearly sampled.
+ *   The module is Cesium-free on purpose (it only needs decoded samples
+ *   and native coordinates), so the Phase 3 COG Web Worker can run the
+ *   whole decode+compose pipeline off the main thread (`rgba` jobs in
+ *   `cog-worker.ts`); `src/cesium/cog-rasterizer.ts` re-exports it for
+ *   backward compatibility with the Phase 2 layout.
  *
  * Data flow:
  *   provider computes native (x, y) per output pixel
@@ -25,18 +30,23 @@
  *   - Paletted images are sampled nearest-neighbour (palette indices are
  *     categorical, interpolation would invent colours).
  *   - Float32 imagery samples are assumed normalised to [0, 1].
+ *   - The sample cache is a true promise LRU (hits refresh recency,
+ *     failures self-evict), shared by the main thread and each worker,
+ *     so overlapping output tiles decode each internal COG tile once.
  */
 
-import { decodeCogTileSamples } from '../core/cog-decoder';
+import { decodeCogTileSamples } from './cog-decoder';
 import {
   CogOverview,
   DecodedSamplesTile,
   PhotometricInterpretation,
   TiffMetadata,
-} from '../core/cog-types';
-import { nativePixelSizeAtLevel } from '../core/cog-geo';
-import { RangeFetcher } from '../core/range-fetcher';
-import { sampleToByte } from '../core/cog-resample';
+} from './cog-types';
+import { nativePixelSizeAtLevel } from './cog-geo';
+import { CogCrs, projectLonLat } from './cog-projection';
+import { PromiseLruCache } from './promise-lru-cache';
+import { RangeFetcher } from './range-fetcher';
+import { sampleToByte } from './cog-resample';
 
 /** One COG participating in a render: a single image, or one colour band. */
 export interface RasterSourceSpec {
@@ -130,6 +140,61 @@ export function prepareRasterSource(spec: RasterSourceSpec): PreparedRasterSourc
 }
 
 /**
+ * Per-pixel native-CRS coordinates for one Cesium WebMercator tile: the
+ * `(x, y)` every output pixel must sample, plus their bounding box (used
+ * to select the overlapping internal COG tiles).
+ *
+ * Longitude is linear across a WebMercator tile; latitude is linear in
+ * Mercator Y per row, and each lon/lat is projected into the COG's native
+ * CRS (degrees for EPSG:4326, metres for UTM/EPSG:3857). Pixel centres
+ * are sampled (`(col + 0.5) / width`).
+ *
+ * @param crs — COG coordinate reference system (from `getCogCrs`).
+ * @param extent — tile lon/lat extent in degrees.
+ * @param outputWidth — output tile width in pixels.
+ * @param outputHeight — output tile height in pixels.
+ * @returns interleaved Float32 `(x, y)` pairs (row-major, length
+ *          `outputWidth * outputHeight * 2`) and their min/max bounds in
+ *          native units.
+ */
+export function computeTileNativeCoords(options: {
+  crs: CogCrs;
+  extent: { west: number; south: number; east: number; north: number };
+  outputWidth: number;
+  outputHeight: number;
+}): {
+  nativeCoords: Float32Array;
+  bbox: { minX: number; minY: number; maxX: number; maxY: number };
+} {
+  const { crs, extent, outputWidth: tw, outputHeight: th } = options;
+  const mercY = (latDeg: number) =>
+    Math.log(Math.tan(Math.PI / 4 + (latDeg * Math.PI) / 360));
+  const mercNorth = mercY(extent.north);
+  const mercSouth = mercY(extent.south);
+  const nativeCoords = new Float32Array(tw * th * 2);
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let row = 0; row < th; row++) {
+    const my = mercNorth + ((row + 0.5) / th) * (mercSouth - mercNorth);
+    const lat = ((2 * Math.atan(Math.exp(my)) - Math.PI / 2) * 180) / Math.PI;
+    for (let col = 0; col < tw; col++) {
+      const lon = extent.west + ((col + 0.5) / tw) * (extent.east - extent.west);
+      const native = projectLonLat(crs, lon, lat);
+      const i = (row * tw + col) * 2;
+      nativeCoords[i] = native.x;
+      nativeCoords[i + 1] = native.y;
+      if (native.x < minX) minX = native.x;
+      if (native.x > maxX) maxX = native.x;
+      if (native.y < minY) minY = native.y;
+      if (native.y > maxY) maxY = native.y;
+    }
+  }
+  return { nativeCoords, bbox: { minX, minY, maxX, maxY } };
+}
+
+/**
  * Loads one internal tile of a prepared source. The default implementation
  * decodes on the main thread (`decodeCogTileSamples`); Phase 3 providers
  * may inject a Web-Worker-backed loader (`CogWorkerDecoder.decodeSamples`)
@@ -142,50 +207,60 @@ export type CogTileLoader = (
 ) => Promise<DecodedSamplesTile>;
 
 /**
- * Small LRU-ish cache (insertion-order eviction) of decoded COG sample
- * tiles, shared across Cesium tile requests so neighbouring output tiles
- * hitting the same internal COG tile cost one Range fetch, not many.
+ * Promise LRU of decoded COG sample tiles, shared across imagery tile
+ * requests (on the main thread and inside each COG worker) so neighbouring
+ * output tiles hitting the same internal COG tile cost one Range fetch,
+ * not many. Hits refresh recency; a rejected decode evicts itself so a
+ * transient failure is retried instead of replayed forever.
  */
 export class CogTileSampleCache {
-  private readonly cache = new Map<string, Promise<DecodedSamplesTile>>();
+  private readonly cache: PromiseLruCache<DecodedSamplesTile>;
 
   /**
    * @param rangeFetcher — fetcher shared with the COG decoder.
-   * @param maxEntries — maximum cached tiles before oldest-first eviction.
+   * @param maxEntries — maximum cached tiles before LRU eviction (`0`
+   *        disables caching: every `get` decodes).
    * @param tileLoader — optional custom tile loader (e.g. a Web Worker
    *        decoder); defaults to main-thread `decodeCogTileSamples`.
    */
   constructor(
     private readonly rangeFetcher: RangeFetcher,
-    private readonly maxEntries = 96,
+    maxEntries = 96,
     private readonly tileLoader?: CogTileLoader,
-  ) {}
+  ) {
+    this.cache = new PromiseLruCache<DecodedSamplesTile>(maxEntries);
+  }
+
+  /** Number of entries currently held (for tests/diagnostics). */
+  get size(): number {
+    return this.cache.size;
+  }
+
+  /** Drop every cached tile. In-flight promises are unaffected. */
+  clear(): void {
+    this.cache.clear();
+  }
 
   /**
    * Get (decoding on first use) the internal tile `(tx, ty)` of a source.
    * Coordinates are tile indices at the source's chosen resolution level.
+   * Concurrent requests for the same tile coalesce onto one decode.
    */
   get(source: PreparedRasterSource, tx: number, ty: number): Promise<DecodedSamplesTile> {
     const level = source.overview?.level ?? 0;
     const key = `${source.url}#${level}#${tx},${ty}`;
-    const existing = this.cache.get(key);
-    if (existing) return existing;
-    const promise = this.tileLoader
-      ? this.tileLoader(source, tx, ty)
-      : decodeCogTileSamples(
-          source.url,
-          this.rangeFetcher,
-          source.metadata,
-          tx * source.effTileW,
-          ty * source.effTileL,
-          source.overview,
-        );
-    this.cache.set(key, promise);
-    if (this.cache.size > this.maxEntries) {
-      const oldest = this.cache.keys().next().value;
-      if (oldest !== undefined && oldest !== key) this.cache.delete(oldest);
-    }
-    return promise;
+    return this.cache.getOrLoad(key, () =>
+      this.tileLoader
+        ? this.tileLoader(source, tx, ty)
+        : decodeCogTileSamples(
+            source.url,
+            this.rangeFetcher,
+            source.metadata,
+            tx * source.effTileW,
+            ty * source.effTileL,
+            source.overview,
+          ),
+    );
   }
 }
 
@@ -429,4 +504,48 @@ export function composeRasterTile(options: {
     }
   }
   return rgba;
+}
+/**
+ * Bilinearly sample a row-major height grid at fractional pixel-centre
+ * coordinates `(gx, gy)` — the DEM resampling kernel used by
+ * `CogTerrainProvider`. Neighbours that are missing (NaN) are excluded
+ * and the weights renormalised; returns NaN when no valid neighbour exists.
+ *
+ * @param grid — row-major samples (NaN = missing).
+ * @param gridWidth — grid width in pixels.
+ * @param gridHeight — grid height in pixels.
+ * @param gx — X in pixel-centre coordinates (0 = centre of leftmost pixel).
+ * @param gy — Y in pixel-centre coordinates (0 = centre of topmost pixel).
+ */
+export function sampleBilinearHeightGrid(
+  grid: Float32Array,
+  gridWidth: number,
+  gridHeight: number,
+  gx: number,
+  gy: number,
+): number {
+  const x0 = Math.max(0, Math.min(gridWidth - 1, Math.floor(gx)));
+  const y0 = Math.max(0, Math.min(gridHeight - 1, Math.floor(gy)));
+  const x1 = Math.min(gridWidth - 1, x0 + 1);
+  const y1 = Math.min(gridHeight - 1, y0 + 1);
+  const fx = Math.max(0, Math.min(1, gx - x0));
+  const fy = Math.max(0, Math.min(1, gy - y0));
+
+  let sum = 0;
+  let weightSum = 0;
+  const corners: Array<[number, number, number]> = [
+    [x0, y0, (1 - fx) * (1 - fy)],
+    [x1, y0, fx * (1 - fy)],
+    [x0, y1, (1 - fx) * fy],
+    [x1, y1, fx * fy],
+  ];
+  for (const [cx, cy, weight] of corners) {
+    if (weight === 0) continue;
+    const value = grid[cy * gridWidth + cx] ?? Number.NaN;
+    if (Number.isFinite(value)) {
+      sum += value * weight;
+      weightSum += weight;
+    }
+  }
+  return weightSum > 0 ? sum / weightSum : Number.NaN;
 }
