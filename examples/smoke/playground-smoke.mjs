@@ -89,6 +89,35 @@ const steps = `(async () => {
   }
   out.diagSummary = $('hostDiagSummary').textContent || '';
   out.diagOk = out.diagSummary.includes('can serve Range-streamed data');
+  if (!out.diagOk) {
+    // Failure forensics (the check passes locally but timed out on CI with
+    // an empty summary): is the handler even entered (button disabled +
+    // "Testing…"), is a Service Worker controlling this page, does the
+    // dist/core import resolve on its own, and does a raw Range fetch
+    // (10 s abort) complete?
+    out.diagBtnDisabled = $('hostDiagBtn').disabled;
+    out.diagBtnText = $('hostDiagBtn').textContent;
+    out.swControlled = !!navigator.serviceWorker?.controller;
+    const raced = (promise, ms) => Promise.race([
+      promise.then((v) => 'ok:' + v).catch((e) => 'err:' + e?.name + ':' + e?.message),
+      new Promise((resolve) => setTimeout(() => resolve('timeout'), ms)),
+    ]);
+    out.importProbe = await raced(
+      import('./dist/core/index.js').then((m) => typeof m.diagnoseRangeHost), 15_000);
+    const controller = new AbortController();
+    const abortTimer = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const res = await fetch('cog/test_imagery.cog.tif', {
+        headers: { Range: 'bytes=0-1023' }, signal: controller.signal,
+      });
+      out.fetchProbe = 'status:' + res.status;
+      await res.body?.cancel().catch(() => undefined);
+    } catch (e) {
+      out.fetchProbe = 'err:' + e?.name + ':' + e?.message;
+    } finally {
+      clearTimeout(abortTimer);
+    }
+  }
   const diagItems = [...document.querySelectorAll('#hostDiagResults li')];
   out.diagCheckCount = diagItems.length;
   out.diagRangePass = diagItems.some((li) => li.className === 'pass' && li.textContent.includes('206 Partial Content'));
@@ -166,6 +195,8 @@ try {
       if (name.startsWith('host diagnostic')) {
         console.log(`       summary: ${out.diagSummary ?? '(none)'}`);
         console.log(`       checks=${out.diagCheckCount} rangePass=${out.diagRangePass}`);
+        console.log(`       btnDisabled=${out.diagBtnDisabled} btnText=${JSON.stringify(out.diagBtnText)} swControlled=${out.swControlled}`);
+        console.log(`       importProbe=${out.importProbe} fetchProbe=${out.fetchProbe}`);
       }
     }
   }
