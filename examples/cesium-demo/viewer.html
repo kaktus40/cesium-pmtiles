@@ -252,12 +252,22 @@
       // Optimisation knobs (all off/default unless requested):
       //  - `?workerPool=N` (N>1) implies worker=1 and spreads decode jobs
       //    least-busy-first over N workers instead of one.
+      //    `?workerPool=auto` sizes the pool from `navigator.hardwareConcurrency`,
+      //    clamped to 1..4 (default 2 when the hardware hint is unavailable).
       //  - `?prefetch=1` makes every provider warm its four same-level
       //    neighbour tiles after serving one (bandwidth/CPU trade-off).
       // With a worker configured, imagery tiles are composed fully in the
       // worker (`rgba` jobs — final RGBA bytes come back); final RGBA
       // tiles are cached by the provider either way.
-      const cogWorkerPoolSize = Math.max(0, Math.floor(Number(params.get('workerPool') ?? '0')) || 0);
+      const workerPoolParam = params.get('workerPool') ?? '0';
+      const autoWorkerPoolSize = Math.max(
+        1,
+        Math.min(4, Math.floor(Number(navigator.hardwareConcurrency) || 2)),
+      );
+      const cogWorkerPoolSize =
+        workerPoolParam === 'auto'
+          ? autoWorkerPoolSize
+          : Math.max(0, Math.floor(Number(workerPoolParam)) || 0);
       const cogWorkerEnabled = params.get('worker') === '1' || cogWorkerPoolSize > 1;
       const prefetchEnabled = params.get('prefetch') === '1';
       // Persistent-cache / adaptive-quality knobs (follow-up items 2/3 visibility):
