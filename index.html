@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<!--
+  Demo index page: the entry point presenting the three demo phases shipped
+  in this directory and linking to them in reading order:
+    - Phase 1 (`paris.html`): the original Paris PMTiles demo — the bundled
+      offline dataset (terrain, ortho imagery, 3D buildings) streamed by
+      Range from PMTiles archives; Mode A/B switchable in-page.
+    - Phase 2 (`cog.html`): the COG streaming gallery — Cloud Optimized
+      GeoTIFF imagery and numeric terrain streamed by Range, sub-cases
+      switchable in-page, each with its subtlety explained.
+    - Phase 3 (`phase3.html`): the same COGs decoded in a Web Worker.
+  The Cesium viewer itself is shared by all phases and lives in
+  `viewer.html`; the phase pages embed it and switch its query parameters
+  via their tabs. Keep this page free of Cesium/JS-framework loads: it
+  must render instantly and work even when the viewer bundle is loading.
+-->
+<html lang="en">
+<head>
+  <script>
+    // Backward compatibility: before the viewer moved to viewer.html, the
+    // demo was served at `/` with dataset query parameters (e.g.
+    // `/?cog=...&cogTerrain=...`, as in older docs/bookmarks). If such
+    // viewer parameters are present, forward them untouched to viewer.html;
+    // a bare `/` (no viewer parameters) stays on this presentation index.
+    (function () {
+      const viewerParams = [
+        'cog', 'cogTerrain', 'cogRed', 'cogGreen', 'cogBlue', 'cogStretch',
+        'terrain', 'imagery', 'imageryExt', 'imageryScheme', 'buildings', 'buildingsMode', 'sw',
+      ];
+      const params = new URLSearchParams(window.location.search);
+      if (viewerParams.some((key) => params.has(key))) {
+        window.location.replace(
+          'viewer.html' + window.location.search + window.location.hash,
+        );
+      }
+    })();
+  </script>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>cesium-pmtiles demo — Phase 1 Paris PMTiles · Phase 2 COG · Phase 3 Web Worker</title>
+  <style>
+    body {
+      margin: 0; min-height: 100vh; font-family: system-ui, sans-serif;
+      background: #0b1220; color: #e2e8f0;
+      display: flex; flex-direction: column; align-items: center;
+      padding: 40px 16px; box-sizing: border-box;
+    }
+    nav {
+      display: flex; flex-wrap: wrap; gap: 8px; justify-content: center;
+      margin-bottom: 28px; font-size: 13px;
+    }
+    nav a {
+      color: #cfe3ff; text-decoration: none; border: 1px solid #263650;
+      background: #111c2e; border-radius: 999px; padding: 6px 14px;
+    }
+    nav a:hover { border-color: #2f6fed; background: #152740; }
+    h1 { font-size: 26px; margin: 0 0 6px; text-align: center; }
+    .subtitle { color: #94a3b8; margin: 0 0 32px; text-align: center; max-width: 720px; line-height: 1.6; }
+    .cards { display: flex; flex-wrap: wrap; gap: 16px; justify-content: center; max-width: 980px; }
+    .card {
+      width: 400px; max-width: 100%; box-sizing: border-box; text-decoration: none;
+      background: #111c2e; border: 1px solid #263650; border-radius: 12px;
+      padding: 20px; color: #e2e8f0;
+    }
+    .card:hover { border-color: #2f6fed; background: #152740; }
+    .card.advanced { width: 816px; max-width: 100%; }
+    .badge {
+      display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: .08em;
+      color: #0b1220; background: #7dd3fc; border-radius: 999px; padding: 2px 10px; margin-bottom: 10px;
+    }
+    .badge.phase2 { background: #a7f3d0; }
+    .badge.phase3 { background: #f0abfc; }
+    .badge.advanced { background: #cbd5e1; }
+    .card h2 { font-size: 17px; margin: 0 0 8px; color: #7dd3fc; }
+    .card p { font-size: 13.5px; line-height: 1.55; margin: 0 0 10px; color: #cbd5e1; }
+    .card .open { font-size: 13px; font-weight: 600; color: #7dd3fc; }
+    .card .url { font-size: 12px; color: #64748b; font-family: ui-monospace, monospace; margin-top: 4px; }
+    .note { margin-top: 32px; font-size: 12.5px; color: #7d8aa0; text-align: center; max-width: 680px; line-height: 1.6; }
+    .note code { color: #9db8dd; }
+  </style>
+</head>
+<body>
+  <nav>
+    <a href="#phase1">Phase 1 · Paris PMTiles</a>
+    <a href="#phase2">Phase 2 · COG streaming</a>
+    <a href="#phase3">Phase 3 · Web Worker</a>
+    <a href="#playground">Playground · any COG URL</a>
+    <a href="#compat">Compatibility · ZSTD &amp; host checks</a>
+    <a href="#paris-cog">Paris COG · real IGN data</a>
+    <a href="#viewer">Viewer (advanced)</a>
+  </nav>
+  <h1>cesium-pmtiles demos</h1>
+  <p class="subtitle">
+    Zero-backend CesiumJS streaming over plain HTTP Range requests, in three
+    phases. Start with Phase 1 (the original Paris PMTiles demo), then
+    Phase 2 (Cloud Optimized GeoTIFF streaming), then Phase 3 (the same COGs
+    decoded in a Web Worker). Each phase is a single page: switch sub-cases
+    with its tabs and stay in the page. All phases share the same viewer;
+    only the dataset parameters differ.
+  </p>
+  <div class="cards">
+    <a class="card" id="phase1" href="paris.html">
+      <span class="badge">PHASE 1</span>
+      <h2>Paris PMTiles — the original demo</h2>
+      <p>
+        The bundled offline Paris dataset (<code>examples/pmtiles_demo/</code>):
+        1 m terrain, 15 cm ortho imagery and 3D buildings, streamed by Range
+        from PMTiles archives — via the Service Worker (Mode A) or the direct
+        providers (Mode B), switchable by tabs on the page itself. Buildings
+        appearance (drape/solid/off) is switched live inside the viewer.
+        Everything here is PMTiles; there are no COGs in Phase 1.
+      </p>
+      <div class="open">Open the Phase 1 page →</div>
+      <div class="url">/paris.html</div>
+    </a>
+    <a class="card" id="phase2" href="cog.html">
+      <span class="badge phase2">PHASE 2</span>
+      <h2>COG streaming gallery</h2>
+      <p>
+        Cloud Optimized GeoTIFFs streamed by Range, fetched directly by the
+        browser (no proxy): Sentinel-2 imagery (UTM, composed live from the
+        B04/B03/B02 uint16 bands or the single-file TCI), synthetic fixtures,
+        JPEG/WebP-in-TIFF and integer/float DEMs — all switchable by tabs on
+        the page itself, each tab explaining that sub-case's subtlety.
+        Imagery and numeric terrain only — COG mode has no 3D buildings.
+        (The Sentinel-2 tile covers Paris geographically; it is still a
+        COG, not Phase 1.)
+      </p>
+      <div class="open">Open the Phase 2 page →</div>
+      <div class="url">/cog.html</div>
+    </a>
+    <a class="card" id="phase3" href="phase3.html">
+      <span class="badge phase3">PHASE 3</span>
+      <h2>Web Worker COG decoding</h2>
+      <p>
+        The Phase 2 COGs again (synthetic pair, Sentinel-2 bands, JPEG/WebP),
+        but with TIFF metadata and tile decompression running in a Web Worker
+        (<code>dist/cog-worker.js</code>) instead of the main thread — same
+        picture, no UI freezes while tiles stream. Tabs on the page explain
+        what each sub-case moves into the worker and its limits
+        (<code>createImageBitmap</code> in workers, ZSTD availability).
+      </p>
+      <div class="open">Open the Phase 3 page →</div>
+      <div class="url">/phase3.html</div>
+    </a>
+    <a class="card" id="playground" href="playground.html">
+      <span class="badge">SANDBOX</span>
+      <h2>Playground — load any COG by URL</h2>
+      <p>
+        Paste your own COG URL (imagery and/or a numeric DEM, or a
+        Sentinel-2-style red/green/blue band triplet), optionally enable
+        the Web Worker / prefetch knobs, and hit <strong>Load</strong> — the
+        shared viewer streams it directly from its origin (no proxy), so
+        the URL must be CORS-readable and serve HTTP Range. The dataset is
+        mirrored into the page URL, so playground links are shareable.
+        Preset chips cover the remote Sentinel-2 tile and the offline
+        synthetic fixtures.
+      </p>
+      <div class="open">Open the playground →</div>
+      <div class="url">/playground.html</div>
+    </a>
+    <a class="card" id="compat" href="compat.html">
+      <span class="badge advanced">DIAGNOSTICS</span>
+      <h2>Compatibility &amp; host checks</h2>
+      <p>
+        Two pre-flight tools before blaming a dataset: this page probes the
+        current browser with the library’s own
+        <code>detectRuntimeCapabilities()</code> — headline row <strong>ZSTD</strong>
+        (<code>DecompressionStream('zstd')</code>, the only thing standing between
+        you and TIFF-50000 COGs; re-encode those with GDAL DEFLATE where missing) —
+        and the Playground’s <strong>Test host</strong> button grades any
+        archive/COG URL for HTTP <code>206</code> Range, <code>Content-Range</code>
+        and CORS exposure via <code>diagnoseRangeHost()</code>.
+      </p>
+      <div class="open">Open the compatibility page →</div>
+      <div class="url">/compat.html</div>
+    </a>
+    <a class="card" id="paris-cog" href="paris-cog/">
+      <span class="badge phase2">REAL DATA</span>
+      <h2>Paris COG — real IGN orthophoto + DEM</h2>
+      <p>
+        The same city as Phase 1, but as two real production-derived COGs
+        (<code>examples/paris-cog/</code>, ~48 MB each): the IGN BD ORTHO 2021
+        orthophoto draped on the IGN RGE ALTI DEM, streamed directly by HTTP
+        Range — no tileserver, no conversion at view time. A standalone
+        full-page example (not an embedded phase tab), with a Web Worker
+        toggle; also deployed on GitHub Pages under <code>/paris-cog/</code>.
+      </p>
+      <div class="open">Open the Paris COG example →</div>
+      <div class="url">/paris-cog/</div>
+    </a>
+    <a class="card advanced" id="viewer" href="viewer.html">
+      <span class="badge advanced">ADVANCED</span>
+      <h2>Cesium viewer (shared by all phases)</h2>
+      <p>
+        One full-page viewer: with no parameters it is the Phase 1 Paris
+        PMTiles demo. Phase 1 parameters:
+        <code>?terrain=</code>, <code>?imagery=</code>, <code>?buildings=</code>,
+        <code>?buildingsMode=drape|solid|off</code>, <code>?sw=off</code> (force
+        direct providers). Phase 2 parameters: <code>?cog=</code>,
+        <code>?cogTerrain=</code>, <code>?cogRed/&amp;cogGreen/&amp;cogBlue/</code>,
+        <code>?cogStretch=</code>; add <code>?worker=1</code> for Phase 3 Web
+        Worker decoding — see the User Guide §6. The viewer HUD shows which
+        phase the current parameters select.
+      </p>
+      <div class="open">Open the viewer →</div>
+      <div class="url">/viewer.html</div>
+    </a>
+  </div>
+  <p class="note">
+    Every dataset in this demo works on plain static hosting (GitHub Pages):
+    the browser fetches everything directly — Sentinel-2 from its
+    CORS-enabled bucket, and the bundled datasets (synthetic <code>/cog/</code>
+    fixtures, Phase 1 PMTiles archives, real-data Paris COGs) from the public
+    R2 bucket on GitHub Pages, or same-origin locally via
+    <code>serve-demo.mjs</code>.
+    There is deliberately no proxy anywhere; remote COGs hosted on
+    CORS-less buckets (e.g. the public Copernicus/WorldCover buckets) are
+    therefore not linked as examples — host a CORS-enabled copy of such
+    COGs to view them (User Guide §6).
+  </p>
+</body>
+</html>
