@@ -86,3 +86,10 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v5
+        with:
+          # The published site is ~840 MB (Paris PMTiles dataset + Paris
+          # COGs); GitHub-side sync/queueing routinely exceeds the
+          # action's 10-minute default polling timeout, which then
+          # cancels a perfectly healthy deployment (syncing_files /
+          # deployment_queued stuck past 600000 ms). Wait up to 50 min.
+          timeout: '3000000'
