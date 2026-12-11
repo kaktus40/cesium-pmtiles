@@ -132,11 +132,21 @@
         color: #0b1220; background: #7dd3fc; border-radius: 999px;
         padding: 2px 10px; margin-bottom: 6px;
       }
+      #knobBadge {
+        display: inline-block;
+        font-size: 11px; font-weight: 700; letter-spacing: .04em;
+        color: #f8fafc; background: #1e293b; border: 1px solid #67e8f9;
+        border-radius: 999px;
+        padding: 2px 10px; margin: 0 0 6px 6px;
+      }
+      #knobBadge[hidden] {
+        display: none;
+      }
     </style>
   </head>
   <body>
     <div id="hud">
-      <div><span id="phaseBadge">PHASE 1 · PARIS PMTILES</span></div>
+      <div><span id="phaseBadge">PHASE 1 · PARIS PMTILES</span><span id="knobBadge" hidden></span></div>
       <div id="status">Initializing demo (PMTiles HTTP Range)…</div>
       <div id="pageLinks">
         <a href="index.html">Demo index</a>
@@ -250,6 +260,28 @@
       const cogWorkerPoolSize = Math.max(0, Math.floor(Number(params.get('workerPool') ?? '0')) || 0);
       const cogWorkerEnabled = params.get('worker') === '1' || cogWorkerPoolSize > 1;
       const prefetchEnabled = params.get('prefetch') === '1';
+      // Persistent-cache / adaptive-quality knobs (follow-up items 2/3 visibility):
+      //  - `?idbCache=1` enables the providers' IndexedDB persistent cache
+      //    (COG only — PMTiles direct providers have no such option, and the
+      //    Service Worker routing path ignores it). With it on, worker-composed
+      //    tiles are also persisted (item 3) and a reload reuses them with no
+      //    Range traffic: reload the page and watch DevTools → Network.
+      //  - `?adaptiveQuality=1` measures init/tile loads and progressively caps
+      //    the served zoom level on slow links (COG imagery/terrain, and PMTiles
+      //    direct providers in Mode B / `?sw=off`; ignored under SW routing,
+      //    where Cesium drives URL templates). The HUD badge shows which knobs
+      //    are actually active for the resolved mode.
+      const idbCacheEnabled = params.get('idbCache') === '1';
+      const adaptiveQualityEnabled = params.get('adaptiveQuality') === '1';
+      // Demo-only forcing knob for the adaptive-quality thresholds:
+      // `?aqTargetMs=N` replaces the 1500 ms "slow load" target so the
+      // cap visibly drops even on a fast localhost link (e.g.
+      // `?adaptiveQuality=1&aqTargetMs=1` makes nearly every load count
+      // as severe). Without it the providers' defaults apply — on a
+      // local link the cap then simply never engages, which is correct.
+      const aqTargetMs = Number(params.get('aqTargetMs') ?? '');
+      const adaptiveQualityOption =
+        Number.isFinite(aqTargetMs) && aqTargetMs > 0 ? { targetTileMs: aqTargetMs } : true;
       const cogWorkerUrl = new URL('./dist/cog-worker.js', window.location.href);
       const cogWorkerDecoder = cogWorkerEnabled
         ? cogWorkerPoolSize > 1
@@ -272,6 +304,37 @@
             : 'PHASE 1 · PARIS PMTILES';
         phaseBadgeEl.style.background = isPhase3 ? '#fde68a' : isCogMode ? '#a7f3d0' : '#7dd3fc';
       }
+      // Knob badge (items 2/3 visibility): mirrors which optimisation
+      // knobs the *resolved* mode actually honours — `idbCache` is
+      // COG-only, and `adaptiveQuality` is ignored when PMTiles tiles
+      // are routed through the Service Worker (Mode A), because Cesium
+      // then drives plain URL templates. `pmtilesDirect` is `true` for
+      // COG mode and Mode B, `false` for Mode A, `null` while the
+      // Service Worker registration outcome is still unknown; main()
+      // refreshes it once the mode is settled.
+      const knobBadgeEl = document.getElementById('knobBadge');
+      function updateKnobBadge(pmtilesDirect) {
+        if (!knobBadgeEl) return;
+        const parts = [];
+        if (isCogMode) {
+          if (idbCacheEnabled) parts.push('IDB CACHE ON');
+          if (adaptiveQualityEnabled) parts.push('ADAPTIVE QUALITY ON');
+        } else {
+          if (adaptiveQualityEnabled) {
+            parts.push(
+              pmtilesDirect === true
+                ? 'ADAPTIVE QUALITY ON (MODE B)'
+                : pmtilesDirect === false
+                  ? 'ADAPTIVE QUALITY IGNORED (SW MODE)'
+                  : 'ADAPTIVE QUALITY REQUESTED',
+            );
+          }
+          if (idbCacheEnabled) parts.push('IDB CACHE IGNORED (COG ONLY)');
+        }
+        knobBadgeEl.hidden = parts.length === 0;
+        knobBadgeEl.textContent = parts.join(' · ');
+      }
+      updateKnobBadge(isCogMode || forceDirectProviders ? true : null);
       // Remote COGs (`?cog=<absolute-url>`) are used exactly as given: this
       // demo deliberately has NO proxy, so the very same pages run unchanged
       // on static hosting (GitHub Pages). Consequence: the hosting bucket
@@ -457,6 +520,9 @@
           // Service Worker registration entirely and use direct providers.
           statusEl.textContent = 'Mode B (Direct Providers) active — Loading CesiumJS…';
         }
+        // The Service Worker outcome is settled: refresh the knob badge
+        // so it states what this load actually honours (see above).
+        updateKnobBadge(!useServiceWorker);
 
         let terrainProvider;
         let tilesetUrl;
@@ -495,6 +561,7 @@
             source: terrainSource,
             cesium: Cesium,
             ...(prefetchEnabled ? { prefetchNeighbors: true } : {}),
+            ...(adaptiveQualityEnabled ? { adaptiveQuality: adaptiveQualityOption } : {}),
           });
           tilesetUrl = 'pmtiles://buildings/tileset.json';
           try {
@@ -517,6 +584,17 @@
         // Debug/testing hook (demo page only): lets browser automation
         // inspect camera position and imagery layers headlessly.
         window.__cesiumPmtilesViewer = viewer;
+        // Same debug/testing spirit: exposes the resolved optimisation
+        // knobs so browser automation (and curious users in DevTools)
+        // can verify what the URL actually turned on.
+        window.__cesiumPmtilesKnobs = {
+          idbCache: idbCacheEnabled,
+          adaptiveQuality: adaptiveQualityEnabled,
+          worker: cogWorkerEnabled,
+          workerPool: cogWorkerPoolSize,
+          prefetch: prefetchEnabled,
+          useServiceWorker,
+        };
 
         const parseOrthoMetadata = (orthoMeta) => {
           let rectangle;
@@ -565,6 +643,8 @@
                 maximumLevel: 18,
                 ...(cogWorkerDecoder ? { cogWorkerDecoder } : {}),
                 ...(prefetchEnabled ? { prefetchNeighbors: true } : {}),
+                ...(idbCacheEnabled ? { idbCache: true } : {}),
+                ...(adaptiveQualityEnabled ? { adaptiveQuality: adaptiveQualityOption } : {}),
               })
             : new CogImageryProvider({
                 url: cogProviderUrl,
@@ -574,6 +654,8 @@
                 maximumLevel: 18,
                 ...(cogWorkerDecoder ? { cogWorkerDecoder } : {}),
                 ...(prefetchEnabled ? { prefetchNeighbors: true } : {}),
+                ...(idbCacheEnabled ? { idbCache: true } : {}),
+                ...(adaptiveQualityEnabled ? { adaptiveQuality: adaptiveQualityOption } : {}),
               });
           await cogProvider.readyPromise;
           if (cogBandsMode) {
@@ -709,6 +791,7 @@
                 maximumLevel: maxLevel,
                 ...(rectangle ? { rectangle } : {}),
                 ...(prefetchEnabled ? { prefetchNeighbors: true } : {}),
+                ...(adaptiveQualityEnabled ? { adaptiveQuality: adaptiveQualityOption } : {}),
               });
             viewer.imageryLayers.addImageryProvider(createOrthoProvider());
           }
@@ -741,6 +824,8 @@
             rangeFetcher: new RangeFetcher(),
             ...(cogWorkerDecoder ? { cogWorkerDecoder } : {}),
             ...(prefetchEnabled ? { prefetchNeighbors: true } : {}),
+            ...(idbCacheEnabled ? { idbCache: true } : {}),
+            ...(adaptiveQualityEnabled ? { adaptiveQuality: adaptiveQualityOption } : {}),
           });
           await cogTerrainProvider.readyPromise;
           viewer.terrainProvider = cogTerrainProvider;
@@ -823,7 +908,9 @@
               : 'Web Worker (decode+resample)';
           statusEl.textContent +=
             ` Terrain: heightmap; tile decoding: ${decodeLabel}` +
-            `${prefetchEnabled ? '; neighbour prefetch ON (?prefetch=1)' : ''}.`;
+            `${prefetchEnabled ? '; neighbour prefetch ON (?prefetch=1)' : ''}` +
+            `${idbCacheEnabled ? '; IndexedDB persistent cache ON (?idbCache=1 — reload and watch for zero .tif requests)' : ''}` +
+            `${adaptiveQualityEnabled ? '; adaptive quality ON (?adaptiveQuality=1)' : ''}.`;
         }
 
         // COG mode has no 3D buildings dataset: skip the buildings tileset

@@ -179,6 +179,8 @@
       <div class="field">
         <label><input id="workerToggle" type="checkbox" /> Decode in a Web Worker (<code>?worker=1</code>)</label>
         <label><input id="prefetchToggle" type="checkbox" /> Prefetch neighbours (<code>?prefetch=1</code>)</label>
+        <label><input id="idbToggle" type="checkbox" /> IndexedDB persistent cache, COG only (<code>?idbCache=1</code> — reload and watch the .tif requests vanish)</label>
+        <label><input id="aqToggle" type="checkbox" /> Adaptive quality on slow loads (<code>?adaptiveQuality=1</code>; force it locally with <code>&amp;aqTargetMs=1</code> appended to the viewer URL)</label>
       </div>
 
       <div class="field">
@@ -224,6 +226,7 @@
     const cogEl = $('cogUrl'), terrainEl = $('cogTerrainUrl');
     const redEl = $('cogRedUrl'), greenEl = $('cogGreenUrl'), blueEl = $('cogBlueUrl');
     const stretchEl = $('cogStretch'), workerEl = $('workerToggle'), prefetchEl = $('prefetchToggle');
+    const idbEl = $('idbToggle'), aqEl = $('aqToggle');
     const pmTerrainEl = $('pmTerrainUrl'), pmImageryEl = $('pmImageryUrl'), pmBuildingsEl = $('pmBuildingsUrl');
     const pmExtEl = $('pmImageryExt'), pmSchemeEl = $('pmImageryScheme');
     const errorEl = $('error'), frameEl = $('viewerFrame'), directEl = $('directLink');
@@ -344,6 +347,11 @@
       if (!hasPmTiles && cogTerrain) params.cogTerrain = cogTerrain;
       if (workerEl.checked) params.worker = '1';
       if (prefetchEl.checked) params.prefetch = '1';
+      // Passed through for both families; the viewer badge says when the
+      // resolved mode ignores one (idbCache is COG-only, adaptive quality
+      // needs direct providers, not Service-Worker routing).
+      if (idbEl.checked) params.idbCache = '1';
+      if (aqEl.checked) params.adaptiveQuality = '1';
       if (!hasPmTiles && !params.cog && !params.cogRed && !params.cogTerrain) {
         return { error: 'Nothing to load: paste an imagery COG URL, fill the three band URLs, give a terrain COG URL, or fill at least one PMTiles archive URL below.' };
       }
@@ -380,6 +388,8 @@
       if (params.cogStretch) stretchEl.value = params.cogStretch;
       workerEl.checked = params.worker === '1' || params.worker === true;
       prefetchEl.checked = params.prefetch === '1' || params.prefetch === true;
+      idbEl.checked = params.idbCache === '1' || params.idbCache === true;
+      aqEl.checked = params.adaptiveQuality === '1' || params.adaptiveQuality === true;
     }
 
     function applyPreset(name) {
