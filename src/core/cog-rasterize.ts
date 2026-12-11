@@ -44,6 +44,7 @@ import {
 } from './cog-types';
 import { nativePixelSizeAtLevel } from './cog-geo';
 import { CogCrs, projectLonLat } from './cog-projection';
+import { CogIdbCache } from './cog-idb-cache';
 import { PromiseLruCache } from './promise-lru-cache';
 import { RangeFetcher } from './range-fetcher';
 import { sampleToByte } from './cog-resample';
@@ -222,11 +223,17 @@ export class CogTileSampleCache {
    *        disables caching: every `get` decodes).
    * @param tileLoader — optional custom tile loader (e.g. a Web Worker
    *        decoder); defaults to main-thread `decodeCogTileSamples`.
+   * @param persistentCache — optional cross-reload cache
+   *        (`core/cog-idb-cache.ts`, IMPROVEMENTS 2.2): on an in-memory
+   *        miss the persistent cache is consulted before decoding, and
+   *        freshly decoded tiles are stored in it under the source
+   *        metadata's ETag. Storage failures degrade to plain decoding.
    */
   constructor(
     private readonly rangeFetcher: RangeFetcher,
     maxEntries = 96,
     private readonly tileLoader?: CogTileLoader,
+    private readonly persistentCache?: CogIdbCache,
   ) {
     this.cache = new PromiseLruCache<DecodedSamplesTile>(maxEntries);
   }
@@ -249,18 +256,33 @@ export class CogTileSampleCache {
   get(source: PreparedRasterSource, tx: number, ty: number): Promise<DecodedSamplesTile> {
     const level = source.overview?.level ?? 0;
     const key = `${source.url}#${level}#${tx},${ty}`;
-    return this.cache.getOrLoad(key, () =>
-      this.tileLoader
-        ? this.tileLoader(source, tx, ty)
-        : decodeCogTileSamples(
+    return this.cache.getOrLoad(key, async () => {
+      const persistent = this.persistentCache;
+      if (persistent) {
+        // Cross-reload hit (2.2): the ETag check inside also guards
+        // against the file having been replaced since the tile stored.
+        const hit = await persistent.getSamples(
+          source.url, level, tx, ty, source.metadata.etag,
+        );
+        if (hit) return hit;
+      }
+      const tile = this.tileLoader
+        ? await this.tileLoader(source, tx, ty)
+        : await decodeCogTileSamples(
             source.url,
             this.rangeFetcher,
             source.metadata,
             tx * source.effTileW,
             ty * source.effTileL,
             source.overview,
-          ),
-    );
+          );
+      if (persistent) {
+        await persistent.putSamples(
+          source.url, level, tx, ty, tile, source.metadata.etag,
+        );
+      }
+      return tile;
+    });
   }
 }
 

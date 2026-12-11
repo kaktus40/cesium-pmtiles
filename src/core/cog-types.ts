@@ -267,6 +267,14 @@ export interface TiffMetadata {
   origin?: { lon: number; lat: number };
   /** Embedded overviews (reduced-resolution levels), if present. */
   overviews?: CogOverview[];
+  /**
+   * `ETag` response header of the header Range fetch that produced this
+   * metadata, when the server sent one (quotes inclusive). Used by the
+   * persistent IndexedDB cache (`core/cog-idb-cache.ts`) to invalidate
+   * decoded tiles when the underlying file is replaced; `undefined`
+   * when the server sent no ETag.
+   */
+  etag?: string;
 }
 
 /**

@@ -48,6 +48,11 @@ import {
   insetBoundsDegrees,
   selectOverviewByNativePixelSize,
 } from '../core/cog-geo';
+import {
+  CogIdbCache,
+  CogIdbCacheOptions,
+  resolveCogIdbCache,
+} from '../core/cog-idb-cache';
 import { TiffMetadata } from '../core/cog-types';
 import { NativeCoordsCache } from '../core/native-coords-cache';
 import { PromiseLruCache } from '../core/promise-lru-cache';
@@ -140,6 +145,18 @@ export interface CogImageryProviderOptions {
    * `false`); neighbours outside the coverage rectangle are skipped.
    */
   prefetchNeighbors?: boolean;
+  /**
+   * Persistent cross-reload cache (IMPROVEMENTS 2.2): store parsed
+   * metadata and decoded internal sample tiles in IndexedDB (with TTL
+   * + ETag invalidation) so page reloads cost no Range requests for
+   * already-seen COGs/tiles. `true` uses the default database;
+   * an options object or a {@link CogIdbCache} instance customises it.
+   * Default: off. Falls back silently to in-memory-only when IndexedDB
+   * is unavailable. Note: worker `rgba` compose jobs run inside the
+   * worker and bypass this cache (metadata still benefits); disable
+   * `composeInWorker` to persist decoded tiles on that path too.
+   */
+  idbCache?: boolean | CogIdbCache | CogIdbCacheOptions;
 }
 
 /**
@@ -190,6 +207,13 @@ export class CogImageryProvider {
   private readonly _tileCache: CogTileSampleCache;
   /** Off-main-thread tile decoder when Phase 3 worker mode is enabled. */
   readonly workerDecoder?: CogWorkerDecoderLike;
+  /**
+   * Persistent IndexedDB cache backing this provider (2.2), or
+   * `undefined` when the `idbCache` option was not supplied. Survives
+   * `dispose()` (that is its purpose); use `idbCache.clear()` /
+   * `deleteByUrl()` to drop stored data explicitly.
+   */
+  readonly idbCache?: CogIdbCache;
   private readonly _ownsWorkerDecoder: boolean;
   /** Run decode+resample in the worker (`rgba` jobs) when true. */
   private readonly _composeInWorker: boolean;
@@ -274,6 +298,7 @@ export class CogImageryProvider {
     this._nativeCoordsCache = new NativeCoordsCache({
       maxEntries: options.nativeCoordsCacheMaxEntries ?? 256,
     });
+    this.idbCache = resolveCogIdbCache(options.idbCache);
     const decoder = this.workerDecoder;
     this._tileCache = new CogTileSampleCache(
       this.rangeFetcher,
@@ -288,6 +313,7 @@ export class CogImageryProvider {
               source.overview,
             )
         : undefined,
+      this.idbCache,
     );
 
     this.readyPromise = this.init().then(() => true);
@@ -298,11 +324,22 @@ export class CogImageryProvider {
    * extent. Must complete (await `readyPromise`) before requesting images.
    * In bands mode this also validates that all three COGs share one grid.
    */
-  /** Read one COG's metadata in the worker when configured, else main thread. */
-  private readMetadata(url: string): Promise<TiffMetadata> {
-    return this.workerDecoder
-      ? this.workerDecoder.readMetadata(url)
-      : readCogMetadata(url, this.rangeFetcher);
+  /**
+   * Read one COG's metadata: persistent cache first (2.2 hit = zero
+   * network), else in the worker when configured, else main thread;
+   * fresh parses are stored in the persistent cache when enabled.
+   */
+  private async readMetadata(url: string): Promise<TiffMetadata> {
+    const idb = this.idbCache;
+    if (idb) {
+      const hit = await idb.getMetadata(url);
+      if (hit) return hit;
+    }
+    const metadata = this.workerDecoder
+      ? await this.workerDecoder.readMetadata(url)
+      : await readCogMetadata(url, this.rangeFetcher);
+    if (idb) await idb.putMetadata(url, metadata);
+    return metadata;
   }
 
   private async init(): Promise<void> {

@@ -58,6 +58,11 @@
  *     across workers. Both are opt-in bandwidth/CPU trade-offs.
  */
 
+import {
+  CogIdbCache,
+  CogIdbCacheOptions,
+  resolveCogIdbCache,
+} from '../core/cog-idb-cache';
 import { PromiseLruCache } from '../core/promise-lru-cache';
 import { RangeFetcher } from '../core/range-fetcher';
 import { sampleBilinearHeightGrid } from '../core/cog-rasterize';
@@ -130,6 +135,16 @@ export interface CogTerrainProviderOptions {
    * lower this on memory-constrained clients.
    */
   tileCacheMaxEntries?: number;
+  /**
+   * Persistent cross-reload cache (IMPROVEMENTS 2.2): store parsed
+   * metadata and decoded Float32 height tiles in IndexedDB (with TTL
+   * + ETag invalidation) so page reloads cost no Range requests for
+   * already-seen DEM tiles. `true` uses the default database; an
+   * options object or a {@link CogIdbCache} instance customises it.
+   * Default: off. Falls back silently to in-memory-only when
+   * IndexedDB is unavailable.
+   */
+  idbCache?: boolean | CogIdbCache | CogIdbCacheOptions;
 }
 
 /**
@@ -176,6 +191,13 @@ export class CogTerrainProvider {
   readonly readyPromise: Promise<boolean>;
   /** Off-main-thread tile decoder when Phase 3 worker mode is enabled. */
   readonly workerDecoder?: CogWorkerDecoderLike;
+  /**
+   * Persistent IndexedDB cache backing this provider (2.2), or
+   * `undefined` when the `idbCache` option was not supplied. Survives
+   * `dispose()` (that is its purpose); use `idbCache.clear()` /
+   * `deleteByUrl()` to drop stored data explicitly.
+   */
+  readonly idbCache?: CogIdbCache;
   private readonly _ownsWorkerDecoder: boolean;
   private readonly _prefetchNeighbors: boolean;
   /** Pan-direction tracker: favours prefetch along the movement direction. */
@@ -214,10 +236,29 @@ export class CogTerrainProvider {
       (options.cogWorkerUrl !== undefined
         ? createCogWorkerDecoderForUrl(options.cogWorkerUrl, options.cogWorkerPoolSize ?? 1)
         : undefined);
+    this.idbCache = resolveCogIdbCache(options.idbCache);
     this._prefetchNeighbors = options.prefetchNeighbors ?? false;
     this.availability = new Cesium.TileAvailability(this.tilingScheme, 22);
 
     this.readyPromise = this.initialize();
+  }
+
+  /**
+   * Read DEM metadata: persistent cache first (2.2 hit = zero network),
+   * else in the worker when configured, else main thread; fresh parses
+   * are stored in the persistent cache when enabled.
+   */
+  private async readMetadata(url: string): Promise<TiffMetadata> {
+    const idb = this.idbCache;
+    if (idb) {
+      const hit = await idb.getMetadata(url);
+      if (hit) return hit;
+    }
+    const metadata = this.workerDecoder
+      ? await this.workerDecoder.readMetadata(url)
+      : await readCogMetadata(url, this.rangeFetcher);
+    if (idb) await idb.putMetadata(url, metadata);
+    return metadata;
   }
 
   /**
@@ -226,9 +267,7 @@ export class CogTerrainProvider {
    * single-band Float32 DEM.
    */
   private async initialize(): Promise<boolean> {
-    const metadata = this.workerDecoder
-      ? await this.workerDecoder.readMetadata(this.url)
-      : await readCogMetadata(this.url, this.rangeFetcher);
+    const metadata = await this.readMetadata(this.url);
     const bits = metadata.bitsPerSample[0] ?? 0;
     const numericDepths = [1, 2, 4, 8, 16, 32, 64];
     if (!numericDepths.includes(bits)) {
@@ -520,8 +559,16 @@ export class CogTerrainProvider {
     if (!metadata) {
       return Promise.reject(new Error('CogTerrainProvider: metadata not initialized.'));
     }
-    const key = `${overview?.level ?? 0}#${tx},${ty}`;
+    const level = overview?.level ?? 0;
+    const key = `${level}#${tx},${ty}`;
     return this._heightTileCache.getOrLoad(key, async () => {
+      const idb = this.idbCache;
+      if (idb) {
+        // Cross-reload hit (2.2); the ETag check inside guards against
+        // the DEM file having been replaced since the tile stored.
+        const hit = await idb.getHeights(this.url, level, tx, ty, metadata.etag);
+        if (hit) return hit;
+      }
       const decoded = this.workerDecoder
         ? await this.workerDecoder.decodeFloat32(
             this.url,
@@ -538,7 +585,9 @@ export class CogTerrainProvider {
             ty * effTileL,
             overview,
           );
-      return { width: decoded.width, height: decoded.height, heights: decoded.heights };
+      const tile = { width: decoded.width, height: decoded.height, heights: decoded.heights };
+      if (idb) await idb.putHeights(this.url, level, tx, ty, tile, metadata.etag);
+      return tile;
     });
   }
 

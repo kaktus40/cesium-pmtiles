@@ -11,6 +11,8 @@
  *   - Worker composeBitmap: ImageBitmap transferred back (2.1)
  *   - CogTerrainProvider heightmap with a worker on non-Float32 DEMs
  *     (Int16 / Float64)
+ *   - IndexedDB persistent cache (2.2): metadata + decoded tiles
+ *     round-trip across cache instances (reload simulation)
  *   - ZSTD failing with an explicit message where unsupported
  *
  * Usage:  npm run build && node examples/browser-validation.mjs
@@ -107,7 +109,7 @@ function validationPage() {
 <script src="/cesium/Cesium.js"></script>
 </head><body>
 <script type="module">
-import { RangeFetcher, readCogMetadata, decodeCogTile, decodeCogTileSamples, decodeCogTileFloat32, createCogWorkerDecoder, getCogCrs, getCogLonLatBounds, computeTileNativeCoords } from '/dist/core/index.js';
+import { RangeFetcher, readCogMetadata, decodeCogTile, decodeCogTileSamples, decodeCogTileFloat32, createCogWorkerDecoder, CogIdbCache, getCogCrs, getCogLonLatBounds, computeTileNativeCoords } from '/dist/core/index.js';
 import { CogImageryProvider, CogTerrainProvider } from '/dist/cesium/index.js';
 
 const results = [];
@@ -265,6 +267,31 @@ async function run() {
       check('ZSTD fixture handling', /ZSTD/.test(e.message), e.message);
     }
   } catch (e) { check('ZSTD fixture handling', false, e.message); }
+
+  // 10) Persistent IndexedDB cache (2.2): real metadata + decoded samples
+  // round-trip through Chromium's IndexedDB and a fresh cache instance
+  // (the reload simulation) reads them back typed and intact.
+  try {
+    const dbName = 'cesium-pmtiles-validation-' + Date.now();
+    const first = new CogIdbCache({ dbName });
+    const meta = await readCogMetadata(cog('test_imagery.cog.tif'), fetcher);
+    const tile = await decodeCogTileSamples(cog('test_imagery.cog.tif'), fetcher, meta, 0, 0);
+    await first.putMetadata(cog('test_imagery.cog.tif'), meta);
+    await first.putSamples(cog('test_imagery.cog.tif'), 0, 0, 0, tile, meta.etag);
+    const second = new CogIdbCache({ dbName });
+    const metaHit = await second.getMetadata(cog('test_imagery.cog.tif'));
+    const tileHit = await second.getSamples(cog('test_imagery.cog.tif'), 0, 0, 0, meta.etag);
+    // Force the stale-ETag path too: a newer ETag must miss.
+    const staleMiss = await second.getSamples(cog('test_imagery.cog.tif'), 0, 0, 0, '"stale-etag"');
+    const ok = first.persistent === true && metaHit?.width === meta.width
+      && typeof meta.etag === 'string' && meta.etag.length > 0
+      && tileHit instanceof Object && tileHit.data.constructor === tile.data.constructor
+      && tileHit.data.length === tile.data.length && tileHit.data[7] === tile.data[7]
+      && staleMiss === undefined;
+    check('IndexedDB persistent cache round-trip', ok,
+      'persistent=' + first.persistent + ' metaEtag=' + meta.etag + ' samples=' + tileHit?.data?.length + ' staleMiss=' + (staleMiss === undefined));
+    await second.clear();
+  } catch (e) { check('IndexedDB persistent cache round-trip', false, e.message); }
 
   decoder?.dispose();
   return results;

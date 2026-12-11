@@ -350,6 +350,9 @@ export async function readCogMetadata(
     ...(pixelScale ? { pixelScale } : {}),
     ...(origin ? { origin } : {}),
     ...(crs ? { crs } : {}),
+    // Remember the file version this metadata was parsed from, so the
+    // persistent cache can invalidate tiles decoded from an older file.
+    ...(result.etag ? { etag: result.etag } : {}),
   };
 
   // Overview chain via next-IFD pointers (classic: uint32, BigTIFF: uint64).
