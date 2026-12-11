@@ -23,10 +23,11 @@
  * Env:    CHROMIUM_PATH=/path/to/chromium (auto-detected otherwise)
  * Exit code 0 = all checks passed, 1 = at least one failure / setup error.
  */
-import { spawn } from 'node:child_process';
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
+import { attachPage, CdpClient, launchChromium } from './lib/cdp.mjs';
 
 const repoRoot = resolve(import.meta.dirname, '..');
 const cogDir = join(repoRoot, 'examples/COG');
@@ -378,101 +379,18 @@ window.__validationPromise = run();
 </body></html>`;
 }
 
-/** Find a Chromium/Chrome binary (CHROMIUM_PATH wins). */
-function chromiumCandidates() {
-  return [process.env.CHROMIUM_PATH, 'chromium', 'google-chrome-stable', 'chrome'].filter(Boolean);
-}
-
-/** Launch headless Chromium with a random DevTools port; resolve its WS URL. */
-function launchChromium() {
-  const attempts = chromiumCandidates();
-  return new Promise((resolvePromise, rejectPromise) => {
-    let index = 0;
-    const tryNext = () => {
-      if (index >= attempts.length) {
-        rejectPromise(new Error('No Chromium binary found (tried ' + attempts.join(', ') + '). Set CHROMIUM_PATH.'));
-        return;
-      }
-      const bin = attempts[index++];
-      const child = spawn(bin, [
-        '--headless=new',
-        '--no-sandbox',
-        '--disable-gpu',
-        '--disable-dev-shm-usage',
-        '--remote-debugging-port=0',
-        '--remote-debugging-address=127.0.0.1',
-        '--user-data-dir=/tmp/opencode/chromium-cesium-validation',
-        'about:blank',
-      ], { stdio: ['ignore', 'pipe', 'pipe'] });
-      let buffer = '';
-      const onData = (chunk) => {
-        buffer += chunk.toString();
-        const match = /DevTools listening on (ws:\/\/[^\s]+)/.exec(buffer);
-        if (match) {
-          child.stdout.off('data', onData);
-          child.stderr.off('data', onData);
-          resolvePromise({ child, wsUrl: match[1], bin });
-        }
-      };
-      child.stdout.on('data', onData);
-      child.stderr.on('data', onData);
-      child.on('error', (err) => {
-        if (err.code === 'ENOENT') tryNext();
-        else rejectPromise(err);
-      });
-    };
-    tryNext();
-  });
-}
-
-/** Tiny CDP client over the browser WebSocket (flattened target sessions). */
-class CdpClient {
-  constructor(wsUrl) {
-    this.ws = new WebSocket(wsUrl);
-    this.nextId = 1;
-    this.pending = new Map();
-    this.ready = new Promise((resolvePromise, rejectPromise) => {
-      this.ws.addEventListener('open', resolvePromise);
-      this.ws.addEventListener('error', rejectPromise);
-    });
-    this.ws.addEventListener('message', (event) => {
-      const msg = JSON.parse(event.data);
-      if (msg.id && this.pending.has(msg.id)) {
-        const { resolvePromise, rejectPromise } = this.pending.get(msg.id);
-        this.pending.delete(msg.id);
-        if (msg.error) rejectPromise(new Error(msg.error.message));
-        else resolvePromise(msg.result);
-      }
-    });
-  }
-  send(method, params = {}, sessionId) {
-    const id = this.nextId++;
-    const payload = { id, method, params };
-    if (sessionId) payload.sessionId = sessionId;
-    return new Promise((resolvePromise, rejectPromise) => {
-      this.pending.set(id, { resolvePromise, rejectPromise });
-      this.ws.send(JSON.stringify(payload));
-    });
-  }
-  close() {
-    try { this.ws.close(); } catch { /* already closed */ }
-  }
-}
-
 async function main() {
   const { server, port } = await startServer();
+  const profileDir = mkdtempSync(join(tmpdir(), 'cesium-validation-'));
   let child = null;
   let client = null;
   try {
-    const launched = await launchChromium();
+    const launched = await launchChromium({ userDataDir: profileDir });
     child = launched.child;
     console.log(`Chromium: ${launched.bin} | validation server: http://127.0.0.1:${port}/validation.html`);
     client = new CdpClient(launched.wsUrl);
     await client.ready;
-    const { targetId } = await client.send('Target.createTarget', { url: 'about:blank' });
-    const { sessionId } = await client.send('Target.attachToTarget', { targetId, flatten: true });
-    await client.send('Page.enable', {}, sessionId);
-    await client.send('Runtime.enable', {}, sessionId);
+    const sessionId = await attachPage(client);
     await client.send('Page.navigate', { url: `http://127.0.0.1:${port}/validation.html` }, sessionId);
 
     // Wait for the page module to expose its promise, then await results.
@@ -510,6 +428,7 @@ async function main() {
   } finally {
     client?.close();
     child?.kill('SIGKILL');
+    try { rmSync(profileDir, { recursive: true, force: true }); } catch { /* best-effort profile cleanup */ }
     await new Promise((r) => server.close(() => r()));
   }
 }

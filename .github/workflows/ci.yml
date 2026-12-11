@@ -71,6 +71,13 @@ jobs:
           # GitHub Actions runners provide Chromium by default via setup-chromium
           CHROMIUM_PATH: /usr/bin/chromium
 
+      # Demo-page smoke checks (playground form/history + viewer knobs)
+      # over the demo server, via the shared CDP harness.
+      - name: Browser smoke checks (playground + viewer knobs)
+        run: npm run smoke:browser
+        env:
+          CHROMIUM_PATH: /usr/bin/chromium
+
       - name: Verify build artifacts
         run: |
           test -f dist/index.js
