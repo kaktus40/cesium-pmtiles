@@ -195,6 +195,40 @@ await terrain.readyPromise;
 viewer.terrainProvider = terrain;
 ```
 
+---
+
+### Recipe: HTTP Priority hints — make viewport tiles beat prefetch to the screen {#recipe-priority-hints}
+
+When the user pans fast, Cesium requests both the tiles that fill the viewport **and** speculative neighbour tiles (prefetch). Without guidance, the browser treats them equally — a burst of low-value prefetches can starve the tiles the user is actually looking at, causing visible lag.
+
+`RangeFetcher.fetchRange` accepts an optional `priority` hint (`'high' | 'low' | 'auto'`) that is forwarded to the underlying `fetch()` call as `{ priority: <hint> }`. This is a **browser-side scheduler hint** — the server never sees it.
+
+```ts
+import { CogImageryProvider, CogTerrainProvider, RangeFetcher } from 'cesium-pmtiles';
+
+const fetcher = new RangeFetcher(); // shared instance recommended
+
+// ── Visible viewport tiles (high priority) ──────────────────────────────
+// Cesium imagery/terrain providers use the shared fetcher internally.
+// If you call the fetcher directly (e.g. custom loader, testing):
+await fetcher.fetchRange(url, startByte, endByte, { priority: 'high' });
+
+// ── Neighbour prefetch (low priority) ──────────────────────────────────
+// Speculative tiles around the viewport — yield to real work.
+await fetcher.fetchRange(url, startByte, endByte, { priority: 'low' });
+
+// ── Default (no hint) ──────────────────────────────────────────────────
+await fetcher.fetchRange(url, startByte, endByte);
+```
+
+**How to verify it works:** Open DevTools → Network tab → filter `206` requests → watch the *Priority* column (Chrome/Firefox). During a fast pan you should see `High` on the tiles filling the viewport and `Low` on the speculative prefetches. Without the hint, all `Range` reads show `Medium`.
+
+**Caveats:**
+- The hint is ignored by older browsers — degradation is graceful (the request still succeeds).
+- It does not map to any HTTP header; servers/CDNs/proxies never see it.
+- It complements, does not replace, `RangeFetcher`'s built-in concurrency cap (`maxConcurrency`, default 6).
+- Works inside Web Workers identically (same hint, same scheduler effect).
+
 **Make your own COGs with GDAL:**
 
 ```bash

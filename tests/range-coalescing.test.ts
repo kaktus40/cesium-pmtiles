@@ -137,4 +137,21 @@ describe('RangeFetcher coalescing', () => {
 
     expect(fetcher.httpCallCount).toBe(1);
   });
+
+  it('passes priority hint to the underlying fetch', async () => {
+    const { mockFetch } = makeFetchMock();
+    const fetcher = new RangeFetcher(mockFetch as any);
+
+    await fetcher.fetchRange('https://example.com/data.bin', 0n, 99n, {
+      priority: 'high',
+    });
+    await fetcher.fetchRange('https://example.com/data.bin', 100n, 199n, {
+      priority: 'low',
+    });
+
+    await flush(fetcher);
+
+    expect(mockFetch.mock.calls[0]![1]?.priority).toBe('high');
+    expect(mockFetch.mock.calls[1]![1]?.priority).toBe('low');
+  });
 });

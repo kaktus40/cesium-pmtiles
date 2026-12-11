@@ -7,7 +7,7 @@ Les cases sont cochées (`- [x]`) à mesure que les suggestions sont réalisées
 
 | # | Suggestion | Statut | Détail |
 |---|------------|--------|--------|
-| 1.1 | **HTTP `Priority` hints sur les Range fetches** | - [ ] | Ajouter `{ priority: 'high' }` dans `fetch()` pour les tuiles de la vue courante, `'low'` pour le prefetch. À passer via `RangeFetchOptions`. |
+| 1.1 | **HTTP `Priority` hints sur les Range fetches** | - [x] | Ajouter `{ priority: 'high' }` dans `fetch()` pour les tuiles de la vue courante, `'low'` pour le prefetch. À passer via `RangeFetchOptions`. |
 | 1.2 | **Prédiction de direction de pan** | - [ ] | Mesurer le delta `(x,y)` entre deux `requestImage` consécutifs ; privilégier le prefetch dans la direction du mouvement. Heuristique simple dans `tile-prefetch.ts`. |
 | 1.3 | **Bundle splitting / tree-shaking** | - [ ] | Séparer les entry points tsup (`pmtiles.js`, `cog.js`, `sw.js`) pour que les utilisateurs PMTiles purs n'embarquent pas le décodeur COG. |
 | 1.4 | **ESLint + Prettier** | - [x] | Ajouter `.eslintrc`, `.prettierrc`, script `npm run lint`, intégrer dans `npm test` ou pré-commit. |

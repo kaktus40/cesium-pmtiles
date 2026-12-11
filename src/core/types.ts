@@ -163,6 +163,12 @@ export interface RangeFetchOptions {
   coalesceMs?: number;
   /** Maximum merged byte size for a coalesced request (default 64 KiB). */
   maxCoalescedBytes?: number;
+  /**
+   * HTTP `Priority` hint for the underlying `fetch()` call.
+   * `'high'` for tiles in the current viewport, `'low'` for speculative
+   * prefetches, `'auto'` to let the browser decide (default).
+   */
+  priority?: 'high' | 'low' | 'auto';
 }
 
 /**

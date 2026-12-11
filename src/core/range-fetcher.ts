@@ -385,6 +385,7 @@ export class RangeFetcher {
         method: 'GET',
         headers,
         signal: controller.signal,
+        ...(options.priority !== undefined ? { priority: options.priority } : {}),
       });
 
       if (response.status === 404 || response.status === 416) {

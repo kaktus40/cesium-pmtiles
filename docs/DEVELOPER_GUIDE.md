@@ -302,6 +302,52 @@ await terrain.readyPromise;
 viewer.terrainProvider = terrain;
 ```
 
+#### HTTP Priority hints (viewport vs. prefetch) {#http-priority-hints}
+
+`RangeFetcher.fetchRange` (see `src/core/range-fetcher.ts` and `RangeFetchOptions`
+in `src/core/types.ts`) accepts an optional `priority` hint (`'high' | 'low' | 'auto'`),
+forwarded verbatim to the underlying `fetch()` call as
+`{ priority: <hint> }`. The hint is a *suggestion* to the browser's scheduler,
+not a server directive — the server never sees it.
+
+**Why it matters:** browsers run a fixed number of concurrent HTTP connections
+per host (typically 6 on HTTP/1.1, more on HTTP/2 streams). When Cesium pans
+fast, the fetcher queues both the tiles the user is about to see *and* speculative
+neighbours prefetched ahead of time. Without a hint the two compete on equal
+footing: a burst of low-value prefetches can starve the very tiles that need to
+appear on screen now, causing visible lag.
+
+**How to use it:**
+
+```ts
+// Visible viewport tiles — kernel of the UX, favour immediately.
+await fetcher.fetchRange(url, start, end, { priority: 'high' });
+
+// Neighbour prefetch (see `tile-prefetch.ts`) — speculative, yield to real work.
+await fetcher.fetchRange(url, start, end, { priority: 'low' });
+
+// Default: do not send the hint (browser default scheduling).
+await fetcher.fetchRange(url, start, end);
+```
+
+**Trade-offs & caveats:**
+
+| Aspect | Details |
+|--------|---------|
+| Browser support | Chrome, Firefox, Safari, and Edge all honour `fetch({ priority })` since 2023-2024. Older engines silently ignore the unknown property — degradation is graceful (the request still succeeds). |
+| No effect on servers | The hint never leaves the browser process. It does not map to any HTTP header and is invisible to CDNs, proxies, or origin servers. |
+| Complements in-flight coalescing | `priority` applies per *logical* request. When several concurrent ranges coalesce into one merged `Range` request, a single hint is used — the caller's `priority` on the trigger request wins. |
+| Not a substitute for caps | This is a scheduler nudge, not a concurrency control. `RangeFetcher` still caps concurrent fetches (`maxConcurrency`, default 6). |
+| Workers | Inside a `Web Worker` the same hint applies and is forwarded the same way (`src/worker/cog-worker.ts` rides the same `RangeFetcher`). |
+
+**Recette — measuring the effect:** open DevTools → Network tab, filter by
+`206` requests, and watch the *Priority* column (Chrome) during a fast pan.
+You should see `High` on the tiles filling the viewport and `Low` on the
+speculative neighbour prefetches queued around the edges. Without the hint,
+every `Range` read shows `Medium`. Regression test:
+`tests/range-coalescing.test.ts` ("passes priority hint to the underlying
+fetch") asserts the hint reaches the mocked `fetch` verbatim.
+
 ### 6.7 Preparing your own COGs (GDAL)
 
 ```bash
