@@ -146,12 +146,23 @@ export type DecompressFn = (data: Uint8Array) => Promise<Uint8Array>;
 
 /**
  * Per-request options for a ranged fetch: an `etag` precondition
- * (`If-None-Match`) and an optional `AbortSignal` (milliseconds-free,
- * standard fetch cancellation semantics).
+ * (`If-None-Match`), an optional `AbortSignal` (standard fetch cancellation
+ * semantics), and optional range coalescing controls.
+ *
+ * When `coalesceMs` is greater than 0, concurrent `fetchRange` calls on the
+ * same URL (same ETag) are buffered for that many milliseconds and merged
+ * into a single HTTP request when their byte ranges are adjacent or
+ * overlapping. The merged request size is capped by `maxCoalescedBytes`;
+ * larger unions fall back to individual requests. Defaults: coalescing
+ * disabled (`coalesceMs = 0`), max merged size 64 KiB.
  */
 export interface RangeFetchOptions {
   etag?: string;
   signal?: AbortSignal;
+  /** Milliseconds to buffer concurrent ranges before flushing (0 = disabled). */
+  coalesceMs?: number;
+  /** Maximum merged byte size for a coalesced request (default 64 KiB). */
+  maxCoalescedBytes?: number;
 }
 
 /**

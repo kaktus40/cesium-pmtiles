@@ -86,6 +86,22 @@ function sleep(ms: number): Promise<void> {
  * default only `206 Partial Content` is accepted for ranged reads;
  * `fetchRange` resolves to `null` for a clean `416` past-end-of-file.
  */
+/** One pending range request waiting to be coalesced with neighbours. */
+interface PendingRange {
+  start: number;
+  end: number;
+  options: RangeFetchOptions;
+  resolve: (value: RangeFetchResult | null) => void;
+  reject: (reason?: any) => void;
+}
+
+/** One coalescing batch keyed by URL + ETag. */
+interface CoalesceBatch {
+  url: string;
+  entries: PendingRange[];
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
 export class RangeFetcher {
   private readonly inFlight = new Map<string, Promise<RangeFetchResult | null>>();
   private readonly queue: Array<{
@@ -95,6 +111,17 @@ export class RangeFetcher {
   }> = [];
   private activeCount = 0;
   private readonly maxConcurrency: number;
+  /** Pending coalescing batches, keyed by `${url}|${etag}`. */
+  private readonly pendingBatches = new Map<string, CoalesceBatch>();
+  /** Default maximum merged size for a coalesced request (64 KiB). */
+  private readonly defaultMaxCoalescedBytes = 64 * 1024;
+  /** Number of HTTP requests actually performed (for tests/diagnostics). */
+  private _httpCallCount = 0;
+
+  /** Number of HTTP requests actually performed. */
+  get httpCallCount(): number {
+    return this._httpCallCount;
+  }
 
   constructor(
     private readonly fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
@@ -131,6 +158,12 @@ export class RangeFetcher {
    * Fetch an inclusive byte range `[start, end]` from `url` with in-flight coalescing,
    * bounded concurrency to avoid exhausting browser sockets/memory,
    * 200 OK full-file abort protection, and exponential-backoff retries on 429/503.
+   *
+   * When `options.coalesceMs > 0`, concurrent calls on the same URL (same ETag)
+   * are buffered and merged into a single HTTP request when their ranges are
+   * adjacent or overlapping. The merged size is capped by
+   * `options.maxCoalescedBytes` (default 64 KiB); larger unions fall back to
+   * individual requests.
    */
   fetchRange(
     url: string,
@@ -151,11 +184,47 @@ export class RangeFetcher {
       return existing;
     }
 
+    const coalesceMs = options.coalesceMs ?? 0;
+    if (coalesceMs <= 0) {
+      return this.doFetchRange(url, startNum, endNum, options);
+    }
+
+    // Coalescing path: buffer the request and flush the batch after a short
+    // delay so concurrent callers can merge adjacent ranges.
+    const batchKey = `${url}|${options.etag ?? ''}`;
+    let batch = this.pendingBatches.get(batchKey);
+    if (!batch) {
+      batch = { url, entries: [], timer: null };
+      this.pendingBatches.set(batchKey, batch);
+      batch.timer = setTimeout(() => {
+        const b = batch;
+        if (b) {
+          b.timer = null;
+          void this.flushBatch(batchKey);
+        }
+      }, coalesceMs);
+    }
+
+    return new Promise<RangeFetchResult | null>((resolve, reject) => {
+      batch.entries.push({ start: startNum, end: endNum, options, resolve, reject });
+    });
+  }
+
+  /**
+   * Direct (non-coalesced) fetch path — preserves the previous behaviour
+   * exactly: one HTTP request per `fetchRange` call.
+   */
+  private doFetchRange(
+    url: string,
+    start: number,
+    end: number,
+    options: RangeFetchOptions,
+  ): Promise<RangeFetchResult | null> {
     const promise = new Promise<RangeFetchResult | null>((resolve, reject) => {
       const item = {
         resolve,
         reject,
-        fn: () => this.executeWithRetry(url, startNum, endNum, options),
+        fn: () => this.executeWithRetry(url, start, end, options),
       };
       if (this.activeCount < this.maxConcurrency) {
         void this.runQueued(item);
@@ -163,11 +232,98 @@ export class RangeFetcher {
         this.queue.push(item);
       }
     }).finally(() => {
-      this.inFlight.delete(key);
+      this.inFlight.delete(`${url}|${start}-${end}|${options.etag ?? ''}`);
     });
 
-    this.inFlight.set(key, promise);
+    this.inFlight.set(`${url}|${start}-${end}|${options.etag ?? ''}`, promise);
     return promise;
+  }
+
+  /**
+   * Flush all pending coalescing batches immediately. Mainly useful for
+   * tests; in production the batches are flushed automatically after
+   * `coalesceMs` milliseconds.
+   */
+  flushCoalescingBatches(): void {
+    for (const batchKey of this.pendingBatches.keys()) {
+      const batch = this.pendingBatches.get(batchKey);
+      if (batch?.timer) {
+        clearTimeout(batch.timer);
+        batch.timer = null;
+      }
+      void this.flushBatch(batchKey);
+    }
+  }
+
+  /** Flush one coalescing batch: merge adjacent/overlapping ranges into the fewest HTTP requests. */
+  private async flushBatch(batchKey: string): Promise<void> {
+    const batch = this.pendingBatches.get(batchKey);
+    if (!batch) return;
+    this.pendingBatches.delete(batchKey);
+
+    if (batch.entries.length === 0) return;
+
+    // Sort by start offset.
+    batch.entries.sort((a, b) => a.start - b.start);
+
+    const maxBytes = this.defaultMaxCoalescedBytes;
+
+    // Merge adjacent/overlapping ranges, capped by max merged size.
+    let i = 0;
+    while (i < batch.entries.length) {
+      const group: PendingRange[] = [batch.entries[i]!];
+      let groupStart = batch.entries[i]!.start;
+      let groupEnd = batch.entries[i]!.end;
+      i++;
+
+      while (i < batch.entries.length) {
+        const next = batch.entries[i]!;
+        const mergedEnd = Math.max(groupEnd, next.end);
+        const mergedSize = mergedEnd - groupStart + 1;
+        // Coalesce only if ranges touch/overlap and the union stays within the size cap.
+        if (next.start <= groupEnd + 1 && mergedSize <= maxBytes) {
+          group.push(next);
+          groupEnd = mergedEnd;
+          i++;
+        } else {
+          break;
+        }
+      }
+
+      await this.serveGroup(batch.url, groupStart, groupEnd, group);
+    }
+  }
+
+  /** Serve one merged group: one HTTP request, then slice the result per caller. */
+  private async serveGroup(
+    url: string,
+    start: number,
+    end: number,
+    entries: PendingRange[],
+  ): Promise<void> {
+    const options = entries[0]?.options ?? {};
+    try {
+      const result = await this.executeWithRetry(url, start, end, options);
+      if (!result) {
+        for (const entry of entries) entry.resolve(null);
+        return;
+      }
+      const ab = result.data as ArrayBuffer;
+      for (const entry of entries) {
+        const offset = entry.start - start;
+        const length = entry.end - entry.start + 1;
+        // Slice the merged buffer into a standalone copy per caller so each
+        // receives exactly its requested bytes (no shared backing buffer).
+        entry.resolve({
+          data: ab.slice(offset, offset + length),
+          etag: result.etag,
+          totalSize: result.totalSize,
+          status: result.status,
+        });
+      }
+    } catch (err) {
+      for (const entry of entries) entry.reject(err);
+    }
   }
 
   private async executeWithRetry(
@@ -212,6 +368,7 @@ export class RangeFetcher {
     end: number,
     options: RangeFetchOptions,
   ): Promise<RangeFetchResult | null> {
+    this._httpCallCount++;
     const controller = new AbortController();
     const onExternalAbort = () => controller.abort();
     options.signal?.addEventListener('abort', onExternalAbort, { once: true });

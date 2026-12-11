@@ -28,5 +28,6 @@ export * from './cog-geo';
 export * from './cog-resample';
 export * from './cog-rasterize';
 export * from './cog-decoder';
+export * from './cog-metadata-cache';
 export * from './cog-worker';
 export * from './cog-worker-pool';
