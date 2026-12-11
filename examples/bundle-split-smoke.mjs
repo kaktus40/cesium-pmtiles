@@ -65,19 +65,32 @@ function analyse(entry) {
 }
 
 function main() {
-  const pmtilesEntry = join(DIST, 'pmtiles.js');
-  const cogEntry = join(DIST, 'cog.js');
-  for (const entry of [pmtilesEntry, cogEntry]) {
-    if (!existsSync(entry)) {
-      console.error(`Missing build artifact: ${entry} — run \`npm run build\` first.`);
+  const entries = [
+    { label: 'dist/pmtiles.js (PMTiles-only)', file: join(DIST, 'pmtiles.js') },
+    { label: 'dist/cog.js (COG-only)', file: join(DIST, 'cog.js') },
+    { label: 'dist/cesium/index.js (full Cesium)', file: join(DIST, 'cesium', 'index.js') },
+    { label: 'dist/index.js (root, full API)', file: join(DIST, 'index.js') },
+  ];
+  for (const { file } of entries) {
+    if (!existsSync(file)) {
+      console.error(`Missing build artifact: ${file} — run \`npm run build\` first.`);
       process.exit(1);
     }
   }
 
-  const pmtiles = analyse(pmtilesEntry);
-  const cog = analyse(cogEntry);
-  console.log(`dist/pmtiles.js graph: ${pmtiles.files} files, ${pmtiles.bytes} bytes`);
-  console.log(`dist/cog.js graph:     ${cog.files} files, ${cog.bytes} bytes`);
+  // Side-by-side comparison (AGENTS.md §5): bytes shipped per entry and
+  // whether the COG decoder is part of the graph.
+  const results = new Map();
+  console.log('Entry graph sizes (raw bytes, sum of entry + shared chunks):');
+  for (const { label, file } of entries) {
+    const r = analyse(file);
+    results.set(file, r);
+    const cog = r.markers.length > 0 ? 'includes COG decoder' : 'no COG code';
+    console.log(`  ${label.padEnd(38)} ${r.files} files, ${String(r.bytes).padStart(7)} bytes — ${cog}`);
+  }
+
+  const pmtiles = results.get(join(DIST, 'pmtiles.js'));
+  const cog = results.get(join(DIST, 'cog.js'));
 
   let failed = false;
   if (pmtiles.markers.length > 0) {
