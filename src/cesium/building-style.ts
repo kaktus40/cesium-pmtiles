@@ -95,17 +95,8 @@ export function createBuildingStyleShader(options: BuildingStyleShaderOptions): 
   const usageProperty = options.usageProperty ?? 'usage';
   const wallMaterialProperty = options.wallMaterialProperty ?? 'wall_material';
   const roofMaterialProperty = options.roofMaterialProperty ?? 'roof_material';
-  const maxHeightMeters =
-    Number.isFinite(options.maxHeightMeters) && (options.maxHeightMeters as number) > 0
-      ? (options.maxHeightMeters as number)
-      : 60;
   const initialAlpha = clamp01(options.enableDraping === false ? 0 : options.drapeAlpha ?? 1);
-  const enableDraping = options.enableDraping !== false;
   const highlightColor = options.highlightColor ?? Cesium.Color?.fromCssColorString?.('#ffc740');
-
-  const h = '${' + heightProperty + '}';
-  const l = '${' + levelsProperty + '}';
-  const maxH = maxHeightMeters.toFixed(1);
 
   // Keep styling robust across Cesium versions/datasets: static color + metadata.
   // (Height-gradient expressions are dataset/version sensitive; apps can override style.color.)

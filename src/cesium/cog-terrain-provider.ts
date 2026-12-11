@@ -63,7 +63,7 @@ import { RangeFetcher } from '../core/range-fetcher';
 import { sampleBilinearHeightGrid } from '../core/cog-rasterize';
 import { readCogMetadata, decodeCogTileFloat32 } from '../core/cog-decoder';
 import { cogExtentToPixels, getCogBounds, getCogCrs, selectOverview } from '../core/cog-geo';
-import { SampleFormat, TiffMetadata } from '../core/cog-types';
+import { TiffMetadata } from '../core/cog-types';
 import { CogWorkerDecoderLike } from '../core/cog-worker';
 import { createCogWorkerDecoderForUrl } from '../core/cog-worker-pool';
 import { neighborTileCoords, scheduleTilePrefetch, tileGridBounds } from './tile-prefetch';

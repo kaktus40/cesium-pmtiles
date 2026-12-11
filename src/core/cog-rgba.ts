@@ -118,6 +118,7 @@ export function convertTileToRgba(
       const pixelIndex = (y * tileWidth + x) * 4;
       const off = (y * tileWidth + x) * spp;
       const at = (c: number): number => data[off + c] ?? 0;
+      // eslint-disable-next-line no-useless-assignment
       let r = 0, g = 0, b = 0, a = 255;
 
       if (photometric === PhotometricInterpretation.Palette && colorMap && spp === 1) {

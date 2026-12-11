@@ -368,7 +368,6 @@ export async function fetchTypedTileSamples(
         `${blocksPerPlane} blocks/plane x ${planeCount} plane(s)).`,
     );
   }
-  const blockCol = blockIndex % tilesAcross;
   const blockRow = Math.floor(blockIndex / tilesAcross);
   const blockW = shape.layout === 'stripped' ? width : tileW;
   const blockH =

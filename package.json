@@ -57,8 +57,11 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:coverage": "c8 vitest run --all",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
     "validate:browser": "node examples/browser-validation.mjs",
-    "prepublishOnly": "npm run typecheck && npm test && npm run build"
+    "prepublishOnly": "npm run typecheck && npm test && npm run lint && npm run build"
   },
   "peerDependencies": {
     "cesium": ">=1.100.0"
@@ -69,10 +72,21 @@
     }
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/node": "^22.0.0",
+    "@typescript-eslint/eslint-plugin": "^8.75.0",
+    "@typescript-eslint/parser": "^8.75.0",
+    "@vitest/coverage-v8": "^5.1.2",
+    "c8": "^12.0.0",
     "cesium": "^1.136.0",
+    "eslint": "^9.39.5",
+    "eslint-config-prettier": "^10.2.0",
+    "eslint-plugin-vitest": "^0.5.4",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.2",
     "tsup": "^8.3.5",
     "typescript": "^5.7.2",
-    "vitest": "^2.1.8"
+    "typescript-eslint": "^8.75.0",
+    "vitest": "^2.1.9"
   }
 }

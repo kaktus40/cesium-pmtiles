@@ -108,6 +108,7 @@ export async function decodeImageTileBytes(
     throw new Error(
       `Failed to decode ${compression === TiffCompression.Webp ? 'WebP' : 'JPEG'} TIFF tile ` +
         `(${bytes.length} bytes) with createImageBitmap: ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err },
     );
   }
   try {

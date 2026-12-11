@@ -1,28 +1,51 @@
-name: CI — Build & Tests
+name: CI
 
 on:
   push:
-    branches: ['main']
+    branches: [main]
   pull_request:
-    branches: ['main']
+    branches: [main]
 
 jobs:
-  build-and-test:
+  test:
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+    timeout-minutes: 30
 
-      - uses: actions/setup-node@v4
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: 'npm'
 
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
+      - name: Install Chromium for browser validation
+        uses: browser-actions/setup-chromium@latest
 
-      - name: Verify generated JS and TypeScript definitions
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build library
+        run: npm run build
+
+      - name: Validate in headless browser
+        run: npm run validate:browser
+        env:
+          # GitHub Actions runners provide Chromium by default via setup-chromium
+          CHROMIUM_PATH: /usr/bin/chromium
+
+      - name: Verify build artifacts
         run: |
           test -f dist/index.js
           test -f dist/index.d.ts
@@ -31,10 +54,4 @@ jobs:
           test -f dist/cesium/index.js
           test -f dist/cesium/index.d.ts
           test -f dist/pmtiles-sw.js
-
-      - name: Upload dist (JS + .d.ts) artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: cesium-pmtiles-dist
-          path: dist/
-          if-no-files-found: error
+          test -f dist/cog-worker.js
