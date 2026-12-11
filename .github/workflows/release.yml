@@ -22,8 +22,12 @@ jobs:
           cache: 'npm'
 
       - run: npm ci
+      # Same gates as ci.yml (typecheck now also covers tests/**), so a
+      # tag cannot publish code that main-branch CI would have rejected.
       - run: npm run typecheck
+      - run: npm run lint
       - run: npm test
+      - run: npm run test:coverage
       - run: npm run build
 
       # Block publication on a bundle-split leak / size-budget breach.

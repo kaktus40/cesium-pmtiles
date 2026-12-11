@@ -10,6 +10,30 @@ Trusted Publishing with `--provenance`). Note that npm only ever carried
 `0.3.0` version bump existed in git but were superseded before publication
 (their changes are folded into `0.2.1` / `0.3.1` below).
 
+## [Unreleased]
+
+### Added
+
+- **Runtime capability probes** — `isZstdSupported()` and
+  `detectRuntimeCapabilities()` (`core/runtime-support.ts`, exported from
+  the root, `core` and `cog` entries) report native
+  `DecompressionStream('zstd')` availability plus gzip/deflate,
+  `createImageBitmap`, `OffscreenCanvas`, IndexedDB, Service Worker /
+  Web Worker and cross-origin-isolation support. There is deliberately
+  no WASM ZSTD fallback; applications pre-flight with these probes and
+  re-encode ZSTD COGs to DEFLATE with GDAL where unsupported. The demo
+  gains a `/compat.html` capability-matrix page rendering them.
+- **Host diagnostic** — `diagnoseRangeHost(url)` (`core/host-diagnostic.ts`)
+  grades a static host with one bounded 1 KiB Range probe (206 status,
+  `Content-Range`, CORS readability, advisory `Accept-Ranges` /
+  `Content-Length` / `ETag`) and never throws. The playground’s new
+  “Test host (Range / CORS)” button fronts it.
+
+### Changed
+
+- The release workflow now runs the same gates as CI before publishing
+  (`lint` and `test:coverage` added; `typecheck` already covers tests).
+
 ## [0.4.1] — 2026-12-11
 
 Changes committed on `main` after `0.4.0`.

@@ -85,6 +85,7 @@
     <a href="#phase2">Phase 2 · COG streaming</a>
     <a href="#phase3">Phase 3 · Web Worker</a>
     <a href="#playground">Playground · any COG URL</a>
+    <a href="#compat">Compatibility · ZSTD &amp; host checks</a>
     <a href="#paris-cog">Paris COG · real IGN data</a>
     <a href="#viewer">Viewer (advanced)</a>
   </nav>
@@ -157,6 +158,22 @@
       </p>
       <div class="open">Open the playground →</div>
       <div class="url">/playground.html</div>
+    </a>
+    <a class="card" id="compat" href="compat.html">
+      <span class="badge advanced">DIAGNOSTICS</span>
+      <h2>Compatibility &amp; host checks</h2>
+      <p>
+        Two pre-flight tools before blaming a dataset: this page probes the
+        current browser with the library’s own
+        <code>detectRuntimeCapabilities()</code> — headline row <strong>ZSTD</strong>
+        (<code>DecompressionStream('zstd')</code>, the only thing standing between
+        you and TIFF-50000 COGs; re-encode those with GDAL DEFLATE where missing) —
+        and the Playground’s <strong>Test host</strong> button grades any
+        archive/COG URL for HTTP <code>206</code> Range, <code>Content-Range</code>
+        and CORS exposure via <code>diagnoseRangeHost()</code>.
+      </p>
+      <div class="open">Open the compatibility page →</div>
+      <div class="url">/compat.html</div>
     </a>
     <a class="card" id="paris-cog" href="paris-cog/">
       <span class="badge phase2">REAL DATA</span>

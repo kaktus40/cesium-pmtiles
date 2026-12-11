@@ -51,6 +51,7 @@ jobs:
           cp examples/cesium-demo/cog.html _site/cog.html
           cp examples/cesium-demo/phase3.html _site/phase3.html
           cp examples/cesium-demo/playground.html _site/playground.html
+          cp examples/cesium-demo/compat.html _site/compat.html
           # Only the COG fixtures the demo pages actually reference — an
           # explicit allowlist, deliberately NOT a glob. Everything too big
           # or unneeded for Pages stays out of the published site:

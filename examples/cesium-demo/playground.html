@@ -77,6 +77,10 @@
     .preset:hover { background: #1f2f47; }
     #error { margin: 0; font-size: 12.5px; color: #fca5a5; }
     #error[hidden] { display: none; }
+    #hostDiagResults { margin: 0; padding-left: 20px; font-size: 12.5px; line-height: 1.7; color: #c9d1d9; }
+    #hostDiagResults li.pass { color: #86efac; }
+    #hostDiagResults li.fail { color: #fca5a5; }
+    #hostDiagSummary { margin: 0; font-size: 12.5px; color: #9db8dd; }
     .direct { font-size: 12px; color: #9aa3ad; margin: 0; }
     .direct a { color: #9db8dd; word-break: break-all; }
     iframe#viewerFrame { flex: 1; width: 100%; min-height: 280px; border: 0; background: #000; }
@@ -90,6 +94,7 @@
       <a href="paris.html">Phase 1 · Paris PMTiles</a>
       <a href="cog.html">Phase 2 · COG streaming</a>
       <a href="phase3.html">Phase 3 · Web Worker</a>
+      <a href="compat.html">Browser compatibility</a>
       <a href="viewer.html">Viewer (advanced)</a>
     </div>
     <p class="intro">
@@ -181,6 +186,15 @@
         <label><input id="prefetchToggle" type="checkbox" /> Prefetch neighbours (<code>?prefetch=1</code>)</label>
         <label><input id="idbToggle" type="checkbox" /> IndexedDB persistent cache, COG only (<code>?idbCache=1</code> — reload and watch the .tif requests vanish)</label>
         <label><input id="aqToggle" type="checkbox" /> Adaptive quality on slow loads (<code>?adaptiveQuality=1</code>; force it locally with <code>&amp;aqTargetMs=1</code> appended to the viewer URL)</label>
+      </div>
+
+      <div class="field">
+        <button id="hostDiagBtn" type="button" class="preset">Test host (Range / CORS)</button>
+        <span class="hint" style="padding-left:0">Probes the first pasted URL with one 1 KiB Range request and grades the host for streaming (206 + Content-Range + CORS). Runs before Load — no dataset is fetched by the viewer.</span>
+      </div>
+      <div class="field">
+        <p id="hostDiagSummary" role="status"></p>
+        <ul id="hostDiagResults"></ul>
       </div>
 
       <div class="field">
@@ -419,6 +433,53 @@
     } else {
       frameEl.src = 'about:blank';
     }
+  </script>
+  <script type="module">
+    // Host diagnostic (separate module so a missing/unbuilt dist bundle
+    // only disables this button, never the classic playground script
+    // above). The probe itself is the library's `diagnoseRangeHost()`
+    // (`src/core/host-diagnostic.ts`): one bounded Range request graded
+    // on 206 / Content-Range / CORS exposure.
+    const diagBtn = document.getElementById('hostDiagBtn');
+    const diagResults = document.getElementById('hostDiagResults');
+    const diagSummary = document.getElementById('hostDiagSummary');
+    const URL_FIELDS = [
+      'cogUrl', 'cogTerrainUrl', 'cogRedUrl', 'cogGreenUrl', 'cogBlueUrl',
+      'pmTerrainUrl', 'pmImageryUrl', 'pmBuildingsUrl',
+    ];
+    diagBtn.addEventListener('click', async () => {
+      diagResults.replaceChildren();
+      const url = URL_FIELDS
+        .map((id) => document.getElementById(id)?.value.trim())
+        .find(Boolean);
+      if (!url) {
+        diagSummary.textContent = 'Paste a COG or PMTiles URL first, then Test host.';
+        return;
+      }
+      diagBtn.disabled = true;
+      const originalLabel = diagBtn.textContent;
+      diagBtn.textContent = 'Testing…';
+      try {
+        const { diagnoseRangeHost } = await import('./dist/core/index.js');
+        const report = await diagnoseRangeHost(url);
+        for (const check of report.checks) {
+          const li = document.createElement('li');
+          li.className = check.ok ? 'pass' : 'fail';
+          li.textContent = `${check.ok ? '✓' : '✗'} ${check.label} — ${check.detail}`;
+          diagResults.append(li);
+        }
+        diagSummary.textContent = report.ok
+          ? `✓ ${url} can serve Range-streamed data (HTTP ${report.status}).`
+          : `✗ ${url} is not suitable as-is (HTTP ${report.status ?? 'no response'}) — see the failing checks above.`;
+      } catch (error) {
+        diagSummary.textContent =
+          'Could not run the host diagnostic — is the library built (`npm run build`)? ' +
+          `(${error instanceof Error ? error.message : String(error)})`;
+      } finally {
+        diagBtn.disabled = false;
+        diagBtn.textContent = originalLabel;
+      }
+    });
   </script>
 </body>
 </html>

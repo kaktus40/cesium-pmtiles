@@ -20,6 +20,8 @@ export * from './sharded-source';
 export * from './cog-types';
 export * from './cog-ifd';
 export * from './cog-decompress';
+export * from './runtime-support';
+export * from './host-diagnostic';
 export * from './cog-image-codecs';
 export * from './cog-predictor';
 export * from './cog-samples';

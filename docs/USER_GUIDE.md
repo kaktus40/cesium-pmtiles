@@ -79,6 +79,23 @@ curl -I -H "Range: bytes=0-126" https://your-domain.com/data/terrain.pmtiles
 You should see **`HTTP/2 206`** (or `HTTP/1.1 206 Partial Content`) and **`Content-Range: bytes 0-126/...`**.  
 If the server returns `200 OK`, byte-range requests are blocked or on-the-fly gzip compression is interfering — check your `.htaccess` or `nginx.conf`.
 
+No terminal at hand? Two in-browser pre-flight tools ship with the demo and the library:
+
+- **Playground → “Test host (Range / CORS)”**: probes the first pasted URL with one 1 KiB Range request and grades it (`206`, `Content-Range`, CORS readability, plus advisory `Accept-Ranges`/`Content-Length`/`ETag`). The same check is available programmatically as `diagnoseRangeHost(url)` from `cesium-pmtiles/core` — it never throws, so it is safe to run on untrusted URLs at startup:
+
+  ```ts
+  import { diagnoseRangeHost, isZstdSupported, detectRuntimeCapabilities } from 'cesium-pmtiles/core';
+
+  const report = await diagnoseRangeHost('https://your-host/data/terrain.pmtiles');
+  if (!report.ok) console.warn(report.checks.filter((c) => !c.ok));
+
+  // ZSTD-compressed COG tiles (TIFF 50000) need a native DecompressionStream:
+  if (!isZstdSupported()) { /* offer a DEFLATE copy instead of failing tiles */ }
+  console.log(detectRuntimeCapabilities()); // full feature matrix for your HUD/support page
+  ```
+
+- **`/compat.html`** (demo index → “Compatibility & host checks”): renders that same capability matrix in the browser, with the feature each row gates explained.
+
 ---
 
 ## 4. Runtime Controls (Draping & Stats)

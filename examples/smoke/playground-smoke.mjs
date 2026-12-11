@@ -11,6 +11,8 @@
  *     fields and reloads the viewer in one click
  *   - the plain COG path still works and is recorded too, past URLs feed
  *     the inputs' datalists, and Clear history wipes the record
+ *   - the Test host diagnostic grades the local Range server streamable,
+ *     and `compat.html` renders its runtime-capability matrix
  *
  * Usage:  npm run build && npm run smoke:playground
  * Env:    CHROMIUM_PATH=/path/to/chromium (auto-detected otherwise),
@@ -70,6 +72,17 @@ const steps = `(async () => {
   // 5) Clear history
   $('historyClear').click();
   out.cleared = localStorage.getItem('cesium-pmtiles-playground-history-v1') === null && $('historyField').hidden;
+  // 6) Host diagnostic: the local demo server answers 206 + Content-Range,
+  // so the probe must grade it streamable (first pasted URL wins).
+  $('cogUrl').value = 'cog/test_imagery.cog.tif';
+  $('hostDiagBtn').click();
+  for (let i = 0; i < 50 && !($('hostDiagSummary').textContent || '').includes('serve Range-streamed data'); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  out.diagOk = ($('hostDiagSummary').textContent || '').includes('can serve Range-streamed data');
+  const diagItems = [...document.querySelectorAll('#hostDiagResults li')];
+  out.diagCheckCount = diagItems.length;
+  out.diagRangePass = diagItems.some((li) => li.className === 'pass' && li.textContent.includes('206 Partial Content'));
   return out;
 })()`;
 
@@ -89,6 +102,27 @@ try {
   client = new CdpClient(launched.wsUrl);
   await client.ready;
   const sessionId = await attachPage(client);
+  // 7) Compatibility page first, on the fresh foreground tab: after the
+  // playground scenario the embedded viewer has registered the demo
+  // Service Worker on this origin (and a second background tab does not
+  // reliably run the page's module script), so compat.html must be
+  // probed before any of that exists.
+  await client.send('Page.navigate', { url: `${base}/compat.html` }, sessionId);
+  await waitForValue(
+    client, sessionId,
+    `document.querySelectorAll('#rows tr').length > 1`,
+    (v) => v === true,
+    { label: 'compat page renders capability rows' },
+  );
+  const compatText = await client.evalJs(
+    `document.getElementById('rows').textContent + '|' + document.getElementById('summary').textContent`,
+    sessionId,
+  );
+  const compatOk =
+    typeof compatText === 'string' &&
+    compatText.includes('ZSTD COG tiles') &&
+    (compatText.includes('Supported') || compatText.includes('Missing')) &&
+    compatText.includes('ZSTD-compressed COGs');
   await client.send('Page.navigate', { url: `${base}/playground.html` }, sessionId);
   await waitForValue(
     client, sessionId,
@@ -110,6 +144,8 @@ try {
     ['cog regression', out.cogDirect?.includes('cog=cog%2Ftest_imagery.cog.tif') && out.historyLenAfterCog === 2],
     ['cog datalist', out.cogSuggestions?.includes('cog/test_imagery.cog.tif')],
     ['clear history', out.cleared === true],
+    ['host diagnostic grades local server', out.diagOk === true && out.diagRangePass === true && out.diagCheckCount >= 6],
+    ['compat page matrix renders', compatOk === true],
   ];
   let failed = 0;
   for (const [name, ok] of checks) {
