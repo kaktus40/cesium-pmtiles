@@ -15,6 +15,8 @@
  *     round-trip across cache instances (reload simulation)
  *   - Adaptive quality (2.3): controller observes metadata + tile
  *     loads and the provider cap tracks it
+ *   - Quantized-mesh extensions (3.1): oct normals decoded, water
+ *     mask validated, metadata JSON parsed, unknown ids kept raw
  *   - ZSTD failing with an explicit message where unsupported
  *
  * Usage:  npm run build && node examples/browser-validation.mjs
@@ -112,7 +114,7 @@ function validationPage() {
 </head><body>
 <script type="module">
 import { RangeFetcher, readCogMetadata, decodeCogTile, decodeCogTileSamples, decodeCogTileFloat32, createCogWorkerDecoder, CogIdbCache, AdaptiveQualityController, getCogCrs, getCogLonLatBounds, computeTileNativeCoords } from '/dist/core/index.js';
-import { CogImageryProvider, CogTerrainProvider } from '/dist/cesium/index.js';
+import { CogImageryProvider, CogTerrainProvider, decodeQuantizedMesh, decodeOctEncodedNormals, quantizedMeshAcceptHeader } from '/dist/cesium/index.js';
 
 const results = [];
 function check(name, ok, detail) {
@@ -314,6 +316,59 @@ async function run() {
     bitmap?.close?.();
     provider.dispose();
   } catch (e) { check('adaptive quality wiring (observations + cap)', false, e.message); }
+
+  // 12) Quantized-mesh extensions (3.1): synthetic tile carrying all
+  // three spec extensions + an unknown id; normals decode to unit
+  // vectors, metadata JSON parses, unknown payload stays raw, and a
+  // mis-sized water mask is rejected explicitly.
+  try {
+    const zz = (n) => (n << 1) ^ (n >> 31);
+    const normals = [128, 128, 255, 128, 128, 255];
+    const json = '{"landCover":"grass"}';
+    const jsonBytes = new TextEncoder().encode(json);
+    const metaPayload = new Uint8Array(4 + jsonBytes.length);
+    new DataView(metaPayload.buffer).setUint32(0, jsonBytes.length, true);
+    metaPayload.set(jsonBytes, 4);
+    const exts = [
+      [1, normals], [2, [0]], [4, metaPayload], [42, [7, 8]],
+    ];
+    const extLen = exts.reduce((s, [, p]) => s + 5 + p.length, 0);
+    const buf = new ArrayBuffer(92 + 18 + 4 + 6 + 16 + extLen);
+    const v = new DataView(buf);
+    v.setUint32(88, 3, true);
+    let c = 92;
+    for (const arr of [[0, 32767, 0], [0, 0, 32767], [100, 200, 150]]) {
+      let prev = 0;
+      for (const val of arr) { v.setUint16(c, zz(val - prev) & 0xffff, true); prev = val; c += 2; }
+    }
+    v.setUint32(c, 1, true); c += 4;
+    v.setUint16(c, 0, true); v.setUint16(c + 2, 0, true); v.setUint16(c + 4, 0, true); c += 6;
+    for (let i = 0; i < 4; i++) { v.setUint32(c, 0, true); c += 4; }
+    for (const [id, p] of exts) {
+      v.setUint8(c, id); v.setUint32(c + 1, p.length, true); c += 5;
+      new Uint8Array(buf, c, p.length).set(p); c += p.length;
+    }
+    const mesh = decodeQuantizedMesh(buf);
+    const anchor = decodeOctEncodedNormals(new Uint8Array([255, 255]));
+    // Corrupt a copy's water-mask length (3 is not 1 or 65536): the
+    // decoder must reject it explicitly.
+    const badCopy = buf.slice(0);
+    new DataView(badCopy).setUint32(92 + 18 + 4 + 6 + 16 + 5 + 6 + 1, 3, true);
+    let rejected = false;
+    try { decodeQuantizedMesh(badCopy); } catch { rejected = true; }
+    const ok = mesh.metadata?.landCover === 'grass'
+      && mesh.extensions.get(42).length === 2
+      && mesh.vertexNormals.length === 9
+      && Math.abs(mesh.vertexNormals[2] - 1) < 0.01
+      && Math.abs(mesh.vertexNormals[3] - 1) < 0.01
+      && Math.abs(anchor[2] + 1) < 0.001
+      && quantizedMeshAcceptHeader({ vertexNormals: true, waterMask: true })
+        === 'application/vnd.quantized-mesh;extensions=octvertexnormals-watermask'
+      && rejected;
+    check('quantized-mesh extensions (normals/watermask/metadata)', ok,
+      'meta=' + mesh.metadata?.landCover + ' unknowns=' + mesh.extensions.get(42).length
+      + ' normalZ=' + mesh.vertexNormals[2].toFixed(3) + ' badMaskRejected=' + rejected);
+  } catch (e) { check('quantized-mesh extensions (normals/watermask/metadata)', false, e.message); }
 
   decoder?.dispose();
   return results;

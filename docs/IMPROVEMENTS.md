@@ -25,7 +25,7 @@ Boxes are checked (`- [x]`) as each suggestion is implemented and committed.
 
 | # | Suggestion | Status | Details |
 |---|------------|--------|---------|
-| 3.1 | **Improved 3D Tiles 1.1 / 3.2** | - [ ] | Complete parsing of known extensions in `decodeQuantizedMesh` (normals, etc.). |
+| 3.1 | **Improved 3D Tiles 1.1 / 3.2** | - [x] | `decodeQuantizedMesh` fully parses + validates the spec extensions: oct-encoded normals (id 1, incl. float decoding), water mask (id 2), JSON metadata (id 4); unknown ids kept raw, malformed payloads throw. `quantizedMeshAcceptHeader` helper for HTTP negotiation. |
 | 3.2 | **Interactive playground** | - [ ] | "Sandbox" example with a COG URL `<input>` and a "Load" button, based on `viewer.html`. |
 | 3.3 | **Built-in A/B benchmarks** | - [ ] | Script `examples/benchmarks/compare.mjs` measuring time-to-first-render + request counts with vs. without an option. |
 

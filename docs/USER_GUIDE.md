@@ -131,6 +131,32 @@ The demo runs fully offline (no Cesium ion token, no external basemap, no geocod
 
 See `examples/cesium-demo/viewer.html` for a complete air-gapped example.
 
+### Quantized-mesh terrain tiles & their extensions
+
+`PMTilesTerrainProvider` tiles are Cesium `quantized-mesh-1.0` payloads. Beyond the mesh itself, a tile may carry spec extensions (1-byte id + uint32 length + payload, appended after the edge indices). The decoder (`decodeQuantizedMesh`, from `cesium-pmtiles/pmtiles`) parses all three known extensions and validates their lengths — malformed tiles fail loudly instead of rendering garbage:
+
+| Id | Extension | Payload | Exposed as |
+| :--- | :--- | :--- | :--- |
+| 1 | Oct-encoded vertex normals | `vertexCount × 2` bytes | `encodedNormals` (raw, forwarded to Cesium) + `vertexNormals` (decoded float unit vectors) |
+| 2 | Water mask | 1 byte (all-land/all-water) or 256×256 bytes | `waterMask` (forwarded to Cesium) |
+| 4 | Metadata | uint32 JSON length + UTF-8 JSON | `metadata` (parsed) + `metadataText` (raw) |
+
+```ts
+import { decodeQuantizedMesh } from 'cesium-pmtiles/pmtiles';
+
+const mesh = decodeQuantizedMesh(tileBytes);
+mesh.vertexNormals; // Float32Array, 3 unit-vector components per vertex
+mesh.metadata;      // parsed JSON, e.g. { landCover: 'forest' }
+mesh.extensions;    // Map<id, Uint8Array> — every payload, incl. unknown ids
+```
+
+Notes and trade-offs:
+
+- **Unknown extension ids** are skipped for forward compatibility, but their raw payloads remain in `mesh.extensions` so nothing is silently lost. Duplicate ids: the last occurrence wins.
+- **Metadata (id 4) is parsed but not forwarded** to Cesium — `QuantizedMeshTerrainData` has no slot for it. It stays available on the decoded mesh for tools/logging.
+- Raw payloads are **views into the tile buffer** — copy them if you reuse the buffer.
+- Fetching `.terrain` tiles over HTTP yourself? `quantizedMeshAcceptHeader({ vertexNormals: true, waterMask: true, metadata: true })` builds the spec `Accept` value (`application/vnd.quantized-mesh;extensions=octvertexnormals-watermask-metadata`). The PMTiles providers do not need it: their tiles are pre-baked into the archive, so there is nothing to negotiate — the `requestVertexNormals`/`requestWaterMask` options only *report* the capability to Cesium.
+
 ---
 
 ## 6. Cloud Optimized GeoTIFF (COG) Streaming

@@ -44,7 +44,18 @@ export interface PMTilesTerrainProviderOptions {
   cesium: any;
   /** Y-axis convention of CesiumTerrainProvider requests (default: `'tms'`). */
   requestYScheme?: YScheme;
+  /**
+   * Report vertex-normal lighting capability to Cesium (default `false`).
+   * Unlike an HTTP terrain origin there is nothing to negotiate: tile
+   * payloads are pre-baked into the PMTiles archive, so whatever
+   * extensions the archive tiles carry (oct normals id 1, water mask
+   * id 2 — see `quantized-mesh.ts`) are decoded and forwarded to
+   * `QuantizedMeshTerrainData` as-is; this flag only declares the
+   * capability. Set it `true` when your tiles carry normals and you
+   * want Cesium's terrain lighting to use them.
+   */
   requestVertexNormals?: boolean;
+  /** Same capability reporting for the water-mask extension (default `false`). */
   requestWaterMask?: boolean;
   credit?: string;
   /**
