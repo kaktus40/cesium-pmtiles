@@ -260,6 +260,22 @@ west neighbour. Combined with the Priority hints above, this gives predicted
 tiles both a head start in the queue and (when loaders tag them) browser
 scheduling priority.
 
+---
+
+### Recipe: keep your bundle lean — import `cesium-pmtiles/pmtiles` or `cesium-pmtiles/cog` {#recipe-bundle-entries}
+
+The package root (`cesium-pmtiles`) and `cesium-pmtiles/cesium` re-export **everything**, COG decoder included. If your app only displays PMTiles archives, import the PMTiles-only subpath instead — your bundler then never even sees the COG decoder modules (measured: ~77 KB import graph vs ~134 KB for the COG entry):
+
+```ts
+// PMTiles-only app: providers + resource hook + SW router, no COG code.
+import { PMTilesImageryProvider, PMTilesTerrainProvider } from 'cesium-pmtiles/pmtiles';
+
+// COG-only app: CogImageryProvider / CogTerrainProvider, no PMTiles code.
+import { CogImageryProvider, CogTerrainProvider } from 'cesium-pmtiles/cog';
+```
+
+Core-layer utilities (`RangeFetcher`, `ShardedPMTilesSource`, …) are imported from `cesium-pmtiles/core` in both cases, keeping each entry's graph minimal. Verify with `node examples/bundle-split-smoke.mjs` after `npm run build` (asserts the built `pmtiles` graph contains no COG markers).
+
 **Make your own COGs with GDAL:**
 
 ```bash

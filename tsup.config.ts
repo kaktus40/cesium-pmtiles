@@ -6,6 +6,13 @@ export default defineConfig([
       index: 'src/index.ts',
       'core/index': 'src/core/index.ts',
       'cesium/index': 'src/cesium/index.ts',
+      // Granular Cesium entries (IMPROVEMENTS 1.3): PMTiles-only users
+      // import `cesium-pmtiles/pmtiles` and never ship the COG decoder;
+      // COG-only users import `cesium-pmtiles/cog`. ESM code splitting
+      // keeps shared helpers (tile-prefetch, offline-viewer) in common
+      // chunks instead of duplicating them.
+      pmtiles: 'src/entries/pmtiles.ts',
+      cog: 'src/entries/cog.ts',
     },
     format: ['esm'],
     dts: true,

@@ -21,7 +21,12 @@
  *     the caches above, so axis-aligned pans hit warm entries. Off by
  *     default because speculative decodes cost bandwidth on misses.
  */
-import { PromiseLruCache, ShardedPMTilesSource, YScheme } from '../core';
+// Specific-module imports (not the `../core` barrel): keeps the
+// `pmtiles` bundle entry's import graph free of the COG decoder, so
+// PMTiles-only consumers never ship it (see `src/entries/pmtiles.ts`).
+import { PromiseLruCache } from '../core/promise-lru-cache';
+import { ShardedPMTilesSource } from '../core/sharded-source';
+import { YScheme } from '../core/types';
 import {
   PanDirectionTracker,
   directionalNeighborCoords,

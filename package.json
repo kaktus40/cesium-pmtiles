@@ -44,6 +44,14 @@
       "types": "./dist/cesium/index.d.ts",
       "import": "./dist/cesium/index.js"
     },
+    "./pmtiles": {
+      "types": "./dist/pmtiles.d.ts",
+      "import": "./dist/pmtiles.js"
+    },
+    "./cog": {
+      "types": "./dist/cog.d.ts",
+      "import": "./dist/cog.js"
+    },
     "./sw": {
       "import": "./dist/pmtiles-sw.js"
     }

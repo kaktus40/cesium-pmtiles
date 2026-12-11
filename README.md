@@ -92,7 +92,7 @@ node examples/cesium-demo/serve-demo.mjs --data-dir /path/to/your/archives
 
 ## Build, JS / `.d.ts` Artifacts & GitHub Pages
 
-- **Local build (`npm run build`)**: outputs ESM modules (`.js`), TypeScript declarations (`.d.ts`), the standalone Service Worker (`dist/pmtiles-sw.js`), and the COG decode worker (`dist/cog-worker.js`) into `dist/`. Serve `dist/cog-worker.js` at the URL passed as `cogWorkerUrl` (or to `createCogWorkerDecoder`) when using Phase 3 worker mode.
+- **Local build (`npm run build`)**: outputs ESM modules (`.js`), TypeScript declarations (`.d.ts`), the standalone Service Worker (`dist/pmtiles-sw.js`), and the COG decode worker (`dist/cog-worker.js`) into `dist/`. Serve `dist/cog-worker.js` at the URL passed as `cogWorkerUrl` (or to `createCogWorkerDecoder`) when using Phase 3 worker mode. Granular subpath entries keep bundles lean: import `cesium-pmtiles/pmtiles` for PMTiles-only apps (no COG decoder shipped) or `cesium-pmtiles/cog` for COG-only apps; the root and `/cesium` entries remain full-API.
 - **GitHub Actions CI (`.github/workflows/ci.yml`)**: on every push/PR to `main`, runs `typecheck`, `test`, `build`, verifies `.js` and `.d.ts` outputs, and uploads `dist/` as a downloadable artifact (`cesium-pmtiles-dist`).
 - **GitHub Pages (`.github/workflows/pages.yml`)**: builds and deploys the demo site (`index.html` demo index presenting all phases, `paris.html` Phase 1 page, `cog.html` Phase 2 page, `phase3.html` Phase 3 page, `viewer.html`, `pmtiles-sw.js`, `dist/`, synthetic COG fixtures under `cog/`, and `examples/pmtiles_demo/`).
 

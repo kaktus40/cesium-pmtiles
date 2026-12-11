@@ -17,14 +17,14 @@
  * that cache (availability-filtered), trading speculative decodes for
  * pan latency.
  */
-import {
-  PromiseLruCache,
-  decompressGzip,
-  isGzipBytes,
-  ShardedPMTilesSource,
-  YScheme,
-  toStandaloneArrayBuffer,
-} from '../core';
+// Specific-module imports (not the `../core` barrel): keeps the
+// `pmtiles` bundle entry's import graph free of the COG decoder, so
+// PMTiles-only consumers never ship it (see `src/entries/pmtiles.ts`).
+import { toStandaloneArrayBuffer } from '../core/array-buffer';
+import { decompressGzip, isGzipBytes } from '../core/gzip';
+import { PromiseLruCache } from '../core/promise-lru-cache';
+import { ShardedPMTilesSource } from '../core/sharded-source';
+import { YScheme } from '../core/types';
 import { DecodedQuantizedMesh, decodeQuantizedMesh } from './quantized-mesh';
 import {
   PanDirectionTracker,

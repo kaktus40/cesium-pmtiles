@@ -103,8 +103,12 @@ npm run validate:browser
 - `dist/index.js` + `dist/index.d.ts` (full API)
 - `dist/core/index.js` + `dist/core/index.d.ts` (DOM-free core)
 - `dist/cesium/index.js` + `dist/cesium/index.d.ts` (direct providers)
+- `dist/pmtiles.js` + `dist/pmtiles.d.ts` (PMTiles-only Cesium entry, `cesium-pmtiles/pmtiles`)
+- `dist/cog.js` + `dist/cog.d.ts` (COG-only Cesium entry, `cesium-pmtiles/cog`)
 - `dist/pmtiles-sw.js` (standalone IIFE Service Worker)
 - `dist/cog-worker.js` (standalone IIFE COG decode/metadata Web Worker; serve it at the `cogWorkerUrl` path)
+
+**Granular entries & the import-graph invariant (IMPROVEMENTS 1.3):** `src/entries/pmtiles.ts` and `src/entries/cog.ts` are opt-in subpath entries so PMTiles-only users never ship the COG decoder (and vice versa). The invariant that makes this work: *PMTiles-side modules (`imagery-provider`, `terrain-provider`, `resource-hook`, `sw/pmtiles-sw`) import core symbols from their defining modules (`core/range-fetcher`, `core/sharded-source`, …), never from the `../core` barrel* — a barrel import pulls the `cog-*` modules into the PMTiles graph. ESM code splitting then keeps shared helpers (`tile-prefetch`, `offline-viewer`) in common chunks. Verified by `tests/bundle-entries.test.ts` (entry export surfaces) and `examples/bundle-split-smoke.mjs` (built `dist/pmtiles.js` graph contains no COG markers; ~77 KB vs ~134 KB for the cog graph). The root and `/cesium` entries remain full-API for convenience.
 
 The [ci.yml](../.github/workflows/ci.yml) workflow automatically runs these checks and uploads `dist/` as a downloadable GitHub Actions artifact (`cesium-pmtiles-dist`), while [release.yml](../.github/workflows/release.yml) creates a GitHub Release (and publishes to npm when `NPM_TOKEN` is configured) on `v*` tags.
 

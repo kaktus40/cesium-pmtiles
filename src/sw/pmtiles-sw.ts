@@ -19,16 +19,14 @@
  * re-loading a tileset does not re-resolve, re-serialise, or re-fetch
  * them through the worker; re-registering a dataset drops its entries.
  */
-import {
-  DatasetConfig,
-  PromiseLruCache,
-  decompressGzip,
-  isGzipBytes,
-  ShardedPMTilesSource,
-  TileFormat,
-  YScheme,
-  toStandaloneArrayBuffer,
-} from '../core';
+// Specific-module imports (not the `../core` barrel): keeps the
+// `pmtiles` bundle entry's import graph free of the COG decoder, so
+// PMTiles-only consumers never ship it (see `src/entries/pmtiles.ts`).
+import { toStandaloneArrayBuffer } from '../core/array-buffer';
+import { decompressGzip, isGzipBytes } from '../core/gzip';
+import { PromiseLruCache } from '../core/promise-lru-cache';
+import { ShardedPMTilesSource } from '../core/sharded-source';
+import { DatasetConfig, TileFormat, YScheme } from '../core/types';
 
 /**
  * Dataset configuration registered with the Service Worker router: a
