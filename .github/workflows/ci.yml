@@ -24,6 +24,21 @@ jobs:
       - name: Install Chromium for browser validation
         uses: browser-actions/setup-chromium@latest
 
+      # IMPROVEMENTS 4.3: the GDAL-generated TIFF fixtures under
+      # examples/COG/ must exist before tests run; regenerate any that are
+      # missing (the --check mode needs no GDAL itself).
+      - name: Ensure generated TIFF fixtures exist
+        run: |
+          if python3 examples/generate-tiff-fixtures.py --check; then
+            echo "All generated TIFF fixtures present."
+          else
+            echo "Missing generated TIFF fixtures - installing GDAL and regenerating..."
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq python3-gdal gdal-bin
+            python3 examples/generate-tiff-fixtures.py
+            python3 examples/generate-tiff-fixtures.py --check
+          fi
+
       - name: Install dependencies
         run: npm ci --legacy-peer-deps
 

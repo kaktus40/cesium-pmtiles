@@ -4,6 +4,10 @@
 Run (dev only, needs GDAL + numpy):
     python3 examples/generate-tiff-fixtures.py
 
+Check-only mode (no GDAL/numpy needed; used by CI, IMPROVEMENTS 4.3):
+    python3 examples/generate-tiff-fixtures.py --check
+exits non-zero listing any JOB_SPECS fixture missing from examples/COG/.
+
 Every fixture is 64x64, georeferenced EPSG:4326 with a 1-degree pixel and
 origin (0, 64), so pixel (x, y) maps to native (-0.5+x+0.5 ...) trivially.
 Pixel values follow the closed formulas in `sources()` below; tests assert
@@ -11,13 +15,87 @@ those exact values (lossy JPEG excepted), so changing a formula requires
 updating the tests.
 """
 import os
+import sys
 
-import numpy as np
-from osgeo import gdal, osr
-
-gdal.UseExceptions()
+# numpy / GDAL are imported lazily inside main() so that `--check` works on
+# machines without them (e.g. the CI fixture-presence step).
+np = None
+gdal = None
+osr = None
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "COG")
 W = H = 64
+
+# (fixture filename, key into the source paths built by main(), GDAL
+# creation options). JOB_SPECS is module-level so `--check` can enumerate
+# the expected fixtures without running GDAL.
+_TILED16 = ["TILED=YES", "BLOCKXSIZE=16", "BLOCKYSIZE=16"]
+JOB_SPECS = [
+    # Planar-separate (INTERLEAVE=BAND), tiled and stripped.
+    ("test_tiled_planar.tif", "rgb",
+     _TILED16 + ["INTERLEAVE=BAND", "COMPRESS=DEFLATE", "PREDICTOR=2"]),
+    ("test_stripped_planar.tif", "rgb",
+     ["INTERLEAVE=BAND", "BLOCKYSIZE=8", "COMPRESS=DEFLATE", "PREDICTOR=2"]),
+    # Chunky stripped.
+    ("test_stripped_chunky.tif", "rgb",
+     ["BLOCKYSIZE=8", "COMPRESS=DEFLATE", "PREDICTOR=2"]),
+    # Non-square internal tiles (IMPROVEMENTS 2.4): tall 16x48 blocks
+    # (partial 16-high bottom row) and wide 48x16 blocks (partial
+    # 16-wide right column) over the same 64x64 RGB source, plus a
+    # tall-block Int16 DEM for the terrain path.
+    ("test_tiled_nonsquare_tall.tif", "rgb",
+     ["TILED=YES", "BLOCKXSIZE=16", "BLOCKYSIZE=48",
+      "COMPRESS=DEFLATE", "PREDICTOR=2"]),
+    ("test_tiled_nonsquare_wide.tif", "rgb",
+     ["TILED=YES", "BLOCKXSIZE=48", "BLOCKYSIZE=16",
+      "COMPRESS=DEFLATE", "PREDICTOR=2"]),
+    ("test_terrain_nonsquare.tif", "i16",
+     ["TILED=YES", "BLOCKXSIZE=16", "BLOCKYSIZE=48",
+      "COMPRESS=LZW", "PREDICTOR=2"]),
+    ("test_stripped_gray.tif", "gray",
+     ["BLOCKYSIZE=16", "COMPRESS=LZW", "PREDICTOR=2"]),
+    # Big-endian classic TIFF and BigTIFF (LE + BE).
+    ("test_bigendian.tif", "rgb",
+     _TILED16 + ["ENDIANNESS=BIG", "COMPRESS=DEFLATE", "PREDICTOR=2"]),
+    ("test_bigtiff.tif", "rgb",
+     _TILED16 + ["BIGTIFF=YES", "COMPRESS=LZW", "PREDICTOR=2"]),
+    ("test_bigtiff_be.tif", "fgray",
+     _TILED16 + ["BIGTIFF=YES", "ENDIANNESS=BIG", "COMPRESS=DEFLATE", "PREDICTOR=3"]),
+    # Predictor 3: multi-sample chunky and planar-separate.
+    ("test_predictor3_rgb.tif", "frgb",
+     _TILED16 + ["COMPRESS=DEFLATE", "PREDICTOR=3"]),
+    ("test_predictor3_planar.tif", "frgb",
+     _TILED16 + ["INTERLEAVE=BAND", "COMPRESS=DEFLATE", "PREDICTOR=3"]),
+    # Numeric sample types for terrain-style decoding.
+    ("test_terrain_float64.tif", "fgray64",
+     _TILED16 + ["COMPRESS=DEFLATE", "PREDICTOR=3"]),
+    ("test_terrain_int16.tif", "i16",
+     _TILED16 + ["COMPRESS=LZW", "PREDICTOR=2"]),
+    ("test_tiff_uint32.tif", "u32",
+     _TILED16 + ["COMPRESS=DEFLATE", "PREDICTOR=2"]),
+    ("test_half_float.tif", "fgray",
+     _TILED16 + ["NBITS=16", "COMPRESS=DEFLATE", "PREDICTOR=3"]),
+    # Image codecs (browser-native decoding: JPEG / WebP).
+    ("test_jpeg.tif", "rgb",
+     ["TILED=YES", "BLOCKXSIZE=32", "BLOCKYSIZE=32", "COMPRESS=JPEG",
+      "JPEG_QUALITY=95", "PHOTOMETRIC=YCbCr"]),
+    ("test_webp.tif", "rgb",
+     _TILED16 + ["COMPRESS=WEBP", "WEBP_LOSSLESS=YES"]),
+    # Stream codecs without a browser-native decoder everywhere.
+    ("test_zstd.tif", "rgb", _TILED16 + ["COMPRESS=ZSTD"]),
+    ("test_lzma.tif", "rgb", _TILED16 + ["COMPRESS=LZMA"]),
+    # Photometric / extra-sample layouts.
+    ("test_cmyk.tif", "cmyk",
+     _TILED16 + ["COMPRESS=DEFLATE", "PHOTOMETRIC=CMYK"]),
+    ("test_rgba.tif", "rgba",
+     _TILED16 + ["COMPRESS=DEFLATE", "PREDICTOR=2", "ALPHA=NON-PREMULTIPLIED"]),
+    ("test_gray_alpha.tif", "gray_alpha",
+     _TILED16 + ["COMPRESS=DEFLATE", "PREDICTOR=2", "ALPHA=NON-PREMULTIPLIED"]),
+    # Sub-byte samples and signed 8-bit.
+    ("test_1bit.tif", "bits", ["NBITS=1", "COMPRESS=PACKBITS", "BLOCKYSIZE=64"]),
+    ("test_int8.tif", "i8", _TILED16 + ["COMPRESS=DEFLATE", "PREDICTOR=2"]),
+    # CCITT Group 4 fax (1-bit); decoded by the fax codec when present.
+    ("test_ccitt4.tif", "bits", ["COMPRESS=CCITTFax4", "NBITS=1", "BLOCKYSIZE=64"]),
+]
 
 
 def sources():
@@ -65,6 +143,12 @@ def translate(src, name, options):
 
 
 def main():
+    # Lazy imports: `--check` must work without numpy/GDAL (CI presence step).
+    global np, gdal, osr
+    import numpy as np
+    from osgeo import gdal, osr
+
+    gdal.UseExceptions()
     os.makedirs(OUT, exist_ok=True)
     s = sources()
     tmp = "/tmp/opencode/fixture-src"
@@ -98,79 +182,29 @@ def main():
     src_bits = f"{tmp}/bits1.tif"
     write_source(src_bits, s["bits1"], gdal.GDT_Byte, [gdal.GCI_GrayIndex])
 
-    tiled16 = ["TILED=YES", "BLOCKXSIZE=16", "BLOCKYSIZE=16"]
-    jobs = [
-        # Planar-separate (INTERLEAVE=BAND), tiled and stripped.
-        ("test_tiled_planar.tif", src_rgb,
-         tiled16 + ["INTERLEAVE=BAND", "COMPRESS=DEFLATE", "PREDICTOR=2"]),
-        ("test_stripped_planar.tif", src_rgb,
-         ["INTERLEAVE=BAND", "BLOCKYSIZE=8", "COMPRESS=DEFLATE", "PREDICTOR=2"]),
-        # Chunky stripped.
-        ("test_stripped_chunky.tif", src_rgb,
-         ["BLOCKYSIZE=8", "COMPRESS=DEFLATE", "PREDICTOR=2"]),
-        # Non-square internal tiles (IMPROVEMENTS 2.4): tall 16x48 blocks
-        # (partial 16-high bottom row) and wide 48x16 blocks (partial
-        # 16-wide right column) over the same 64x64 RGB source, plus a
-        # tall-block Int16 DEM for the terrain path.
-        ("test_tiled_nonsquare_tall.tif", src_rgb,
-         ["TILED=YES", "BLOCKXSIZE=16", "BLOCKYSIZE=48",
-          "COMPRESS=DEFLATE", "PREDICTOR=2"]),
-        ("test_tiled_nonsquare_wide.tif", src_rgb,
-         ["TILED=YES", "BLOCKXSIZE=48", "BLOCKYSIZE=16",
-          "COMPRESS=DEFLATE", "PREDICTOR=2"]),
-        ("test_terrain_nonsquare.tif", src_i16,
-         ["TILED=YES", "BLOCKXSIZE=16", "BLOCKYSIZE=48",
-          "COMPRESS=LZW", "PREDICTOR=2"]),
-        ("test_stripped_gray.tif", src_gray,
-         ["BLOCKYSIZE=16", "COMPRESS=LZW", "PREDICTOR=2"]),
-        # Big-endian classic TIFF and BigTIFF (LE + BE).
-        ("test_bigendian.tif", src_rgb,
-         tiled16 + ["ENDIANNESS=BIG", "COMPRESS=DEFLATE", "PREDICTOR=2"]),
-        ("test_bigtiff.tif", src_rgb,
-         tiled16 + ["BIGTIFF=YES", "COMPRESS=LZW", "PREDICTOR=2"]),
-        ("test_bigtiff_be.tif", src_fgray,
-         tiled16 + ["BIGTIFF=YES", "ENDIANNESS=BIG", "COMPRESS=DEFLATE", "PREDICTOR=3"]),
-        # Predictor 3: multi-sample chunky and planar-separate.
-        ("test_predictor3_rgb.tif", src_frgb,
-         tiled16 + ["COMPRESS=DEFLATE", "PREDICTOR=3"]),
-        ("test_predictor3_planar.tif", src_frgb,
-         tiled16 + ["INTERLEAVE=BAND", "COMPRESS=DEFLATE", "PREDICTOR=3"]),
-        # Numeric sample types for terrain-style decoding.
-        ("test_terrain_float64.tif", src_f64,
-         tiled16 + ["COMPRESS=DEFLATE", "PREDICTOR=3"]),
-        ("test_terrain_int16.tif", src_i16,
-         tiled16 + ["COMPRESS=LZW", "PREDICTOR=2"]),
-        ("test_tiff_uint32.tif", src_u32,
-         tiled16 + ["COMPRESS=DEFLATE", "PREDICTOR=2"]),
-        ("test_half_float.tif", src_fgray,
-         tiled16 + ["NBITS=16", "COMPRESS=DEFLATE", "PREDICTOR=3"]),
-        # Image codecs (browser-native decoding: JPEG / WebP).
-        ("test_jpeg.tif", src_rgb,
-         ["TILED=YES", "BLOCKXSIZE=32", "BLOCKYSIZE=32", "COMPRESS=JPEG",
-          "JPEG_QUALITY=95", "PHOTOMETRIC=YCbCr"]),
-        ("test_webp.tif", src_rgb,
-         tiled16 + ["COMPRESS=WEBP", "WEBP_LOSSLESS=YES"]),
-        # Stream codecs without a browser-native decoder everywhere.
-        ("test_zstd.tif", src_rgb, tiled16 + ["COMPRESS=ZSTD"]),
-        ("test_lzma.tif", src_rgb, tiled16 + ["COMPRESS=LZMA"]),
-        # Photometric / extra-sample layouts.
-        ("test_cmyk.tif", src_cmyk,
-         tiled16 + ["COMPRESS=DEFLATE", "PHOTOMETRIC=CMYK"]),
-        ("test_rgba.tif", src_rgba,
-         tiled16 + ["COMPRESS=DEFLATE", "PREDICTOR=2", "ALPHA=NON-PREMULTIPLIED"]),
-        ("test_gray_alpha.tif", src_ga,
-         tiled16 + ["COMPRESS=DEFLATE", "PREDICTOR=2", "ALPHA=NON-PREMULTIPLIED"]),
-        # Sub-byte samples and signed 8-bit.
-        ("test_1bit.tif", src_bits, ["NBITS=1", "COMPRESS=PACKBITS", "BLOCKYSIZE=64"]),
-        ("test_int8.tif", src_i8, tiled16 + ["COMPRESS=DEFLATE", "PREDICTOR=2"]),
-        # CCITT Group 4 fax (1-bit); decoded by the fax codec when present.
-        ("test_ccitt4.tif", src_bits, ["COMPRESS=CCITTFax4", "NBITS=1", "BLOCKYSIZE=64"]),
-    ]
-    for name, src, options in jobs:
-        translate(src, name, options)
+    source_paths = {
+        "rgb": src_rgb, "rgba": src_rgba, "gray": src_gray,
+        "gray_alpha": src_ga, "cmyk": src_cmyk, "frgb": src_frgb,
+        "fgray": src_fgray, "fgray64": src_f64, "i16": src_i16,
+        "u32": src_u32, "i8": src_i8, "bits": src_bits,
+    }
+    for name, source_key, options in JOB_SPECS:
+        translate(source_paths[source_key], name, options)
         print("wrote", name)
-    print("done:", len(jobs), "fixtures in", OUT)
+    print("done:", len(JOB_SPECS), "fixtures in", OUT)
 
 
 if __name__ == "__main__":
-    main()
+    if "--check" in sys.argv[1:]:
+        missing = [
+            name for name, _source_key, _options in JOB_SPECS
+            if not os.path.exists(os.path.join(OUT, name))
+        ]
+        if missing:
+            print("Missing generated TIFF fixtures:", file=sys.stderr)
+            for name in missing:
+                print(f"  {name}", file=sys.stderr)
+            sys.exit(1)
+        print(f"All {len(JOB_SPECS)} generated TIFF fixtures present in {OUT}")
+    else:
+        main()
