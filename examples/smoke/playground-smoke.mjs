@@ -164,7 +164,10 @@ try {
   await client.send('Page.navigate', { url: `${base}/playground.html` }, sessionId);
   await waitForValue(
     client, sessionId,
-    `!!document.getElementById('loadBtn') && !!document.getElementById('pmBuildingsUrl')`,
+    // __hostDiagReady: the deferred module script (host-diagnostic
+    // listener) may execute after the static DOM exists — clicking
+    // before it runs silently does nothing (CI-observed race).
+    `!!document.getElementById('loadBtn') && !!document.getElementById('pmBuildingsUrl') && window.__hostDiagReady === true`,
     (v) => v === true,
     { label: 'playground renders' },
   );

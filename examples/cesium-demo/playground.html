@@ -485,6 +485,10 @@
         diagBtn.textContent = originalLabel;
       }
     });
+    // Readiness marker for the browser smoke: module scripts are deferred,
+    // so a fast DOM poll can otherwise click the button before this
+    // listener exists (observed consistently on CI runners).
+    window.__hostDiagReady = true;
   </script>
 </body>
 </html>
