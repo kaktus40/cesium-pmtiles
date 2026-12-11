@@ -18,7 +18,7 @@ Boxes are checked (`- [x]`) as each suggestion is implemented and committed.
 |---|------------|--------|---------|
 | 2.1 | **Compose in an `OffscreenCanvas` inside the worker** | - [x] | Worker draws composed pixels into an `OffscreenCanvas`, transfers `transferToImageBitmap()` result alongside the RGBA bytes (`composeBitmap`); provider returns the bitmap directly and still caches the bytes. Bytes-only fallback for older workers. |
 | 2.2 | **Persistent IndexedDB cache** | - [x] | `idbCache` option on both COG providers (`true`, options, or a shared `CogIdbCache`): metadata + decoded sample/height tiles persist in IndexedDB across reloads with TTL expiry and ETag invalidation (header `ETag` captured on `TiffMetadata.etag`), LRU-bounded, graceful memory fallback. |
-| 2.3 | **Adaptive quality (bandwidth-aware)** | - [ ] | Dynamically cap `maximumLevel` based on the response time of the first Range requests. Opt-in. |
+| 2.3 | **Adaptive quality (bandwidth-aware)** | - [x] | Opt-in `adaptiveQuality` on both COG providers: first Range requests (metadata) and tile loads are timed; slow loads lower the effective `maximumLevel` (imagery serves capped ancestors, terrain falls back to parent levels), monotone by default with optional hysteresis upgrade. |
 | 2.4 | **Non-square tile size support** | - [x] | Verified with 16×48 / 48×16 GDAL fixtures (incl. partial edge blocks): sample decode, Float32 DEM decode, full-image compose and heightmap terrain are pixel-exact; fixed tiled edge blocks not being trimmed (`cog-samples.ts`). |
 
 ## 3. Ecosystem / integration

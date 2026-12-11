@@ -53,6 +53,11 @@ import {
   CogIdbCacheOptions,
   resolveCogIdbCache,
 } from '../core/cog-idb-cache';
+import {
+  AdaptiveQualityController,
+  AdaptiveQualityOptions,
+  resolveAdaptiveQualityController,
+} from '../core/adaptive-quality';
 import { TiffMetadata } from '../core/cog-types';
 import { NativeCoordsCache } from '../core/native-coords-cache';
 import { PromiseLruCache } from '../core/promise-lru-cache';
@@ -157,6 +162,19 @@ export interface CogImageryProviderOptions {
    * `composeInWorker` to persist decoded tiles on that path too.
    */
   idbCache?: boolean | CogIdbCache | CogIdbCacheOptions;
+  /**
+   * Bandwidth-aware adaptive quality (IMPROVEMENTS 2.3, opt-in):
+   * measure the first Range requests (metadata) and tile loads; when
+   * loads are slow, cap the served zoom level (one level per slow
+   * load, two per severe load) and serve deeper requests from the
+   * capped ancestor tile (upscaled by Cesium) instead of streaming
+   * deep levels over a slow link. `true` uses the defaults
+   * (slow > 1500 ms); pass an options object to tune thresholds
+   * (`targetTileMs`, `severeTileMs`, `minimumLevel`, `allowUpgrade`)
+   * or a shared {@link AdaptiveQualityController}. The effective cap
+   * is mirrored on the public `maximumLevel` property.
+   */
+  adaptiveQuality?: boolean | AdaptiveQualityController | AdaptiveQualityOptions;
 }
 
 /**
@@ -182,7 +200,14 @@ export class CogImageryProvider {
   readonly cesium: any;
   readonly rangeFetcher: RangeFetcher;
   readonly minimumLevel: number;
-  readonly maximumLevel: number;
+  /**
+   * Deepest level served. Starts at the `maximumLevel` option;
+   * the adaptive-quality controller (2.3) lowers it as slow loads
+   * are observed, so read it fresh rather than caching the value.
+   */
+  maximumLevel: number;
+  /** Adaptive-quality controller (2.3), or `undefined` when not opted in. */
+  readonly adaptiveQuality?: AdaptiveQualityController;
   readonly tileWidth: number;
   readonly tileHeight: number;
   /**
@@ -299,6 +324,10 @@ export class CogImageryProvider {
       maxEntries: options.nativeCoordsCacheMaxEntries ?? 256,
     });
     this.idbCache = resolveCogIdbCache(options.idbCache);
+    this.adaptiveQuality = resolveAdaptiveQualityController(options.adaptiveQuality, {
+      initialMaximumLevel: this.maximumLevel,
+      minimumLevel: this.minimumLevel,
+    });
     const decoder = this.workerDecoder;
     this._tileCache = new CogTileSampleCache(
       this.rangeFetcher,
@@ -335,11 +364,25 @@ export class CogImageryProvider {
       const hit = await idb.getMetadata(url);
       if (hit) return hit;
     }
-    const metadata = this.workerDecoder
-      ? await this.workerDecoder.readMetadata(url)
-      : await readCogMetadata(url, this.rangeFetcher);
+    const load = (): Promise<TiffMetadata> =>
+      this.workerDecoder
+        ? this.workerDecoder.readMetadata(url)
+        : readCogMetadata(url, this.rangeFetcher);
+    // The first Range requests of a session: time them for the
+    // adaptive-quality controller (cached hits above stay unmeasured).
+    const metadata = this.adaptiveQuality
+      ? await this.adaptiveQuality.measure(load)
+      : await load();
     if (idb) await idb.putMetadata(url, metadata);
+    this.syncAdaptiveMaximumLevel();
     return metadata;
+  }
+
+  /** Mirror an adaptive-quality downgrade onto the public `maximumLevel`. */
+  private syncAdaptiveMaximumLevel(): void {
+    if (this.adaptiveQuality) {
+      this.maximumLevel = this.adaptiveQuality.maximumLevel;
+    }
   }
 
   private async init(): Promise<void> {
@@ -585,7 +628,26 @@ export class CogImageryProvider {
    *
    * @returns RGBA bytes, `tileWidth * tileHeight * 4` long.
    */
+  /**
+   * Timed front-end of {@link loadRgbaTileNow}: with adaptive quality
+   * enabled (2.3) each uncached tile load is measured and slow loads
+   * lower the served level cap for subsequent requests.
+   */
   private async loadRgbaTile(
+    x: number,
+    y: number,
+    level: number,
+  ): Promise<Uint8ClampedArray<ArrayBuffer>> {
+    const aq = this.adaptiveQuality;
+    if (!aq) return this.loadRgbaTileNow(x, y, level);
+    try {
+      return await aq.measure(() => this.loadRgbaTileNow(x, y, level));
+    } finally {
+      this.syncAdaptiveMaximumLevel();
+    }
+  }
+
+  private async loadRgbaTileNow(
     x: number,
     y: number,
     level: number,
@@ -731,6 +793,20 @@ export class CogImageryProvider {
       console.warn('CogImageryProvider: COG metadata not yet loaded');
       return undefined;
     }
+    // Adaptive quality (2.3): requests deeper than the current cap are
+    // served from the capped ancestor tile; Cesium upscales the bitmap
+    // over the requested footprint. All downstream caches/keys then
+    // consistently use the ancestor coordinates.
+    const aq = this.adaptiveQuality;
+    if (aq?.isCapped(level)) {
+      const cappedLevel = aq.maximumLevel;
+      const shift = level - cappedLevel;
+      const ancestorX = Math.floor(x / 2 ** shift);
+      const ancestorY = Math.floor(y / 2 ** shift);
+      level = cappedLevel;
+      x = ancestorX;
+      y = ancestorY;
+    }
     // 1. Warm byte cache.
     const warm = this._rgbaCache.get(`${level}/${x}/${y}`);
     if (warm) {
@@ -758,14 +834,19 @@ export class CogImageryProvider {
           y,
           level,
         );
-        pending = decoder.composeBitmap({
-          sources: specs,
-          mode: this.mode,
-          nativeCoords,
-          outputWidth,
-          outputHeight,
-          uint16StretchMax: this.uint16StretchMax,
-        });
+        const compose = (): Promise<CogComposedTileBitmap> =>
+          // Existence checked by the `typeof` guard on this branch.
+          decoder.composeBitmap!({
+            sources: specs,
+            mode: this.mode,
+            nativeCoords,
+            outputWidth,
+            outputHeight,
+            uint16StretchMax: this.uint16StretchMax,
+          });
+        // Only the creator's compose is timed (sharers await the same
+        // job; timing them too would over-count one slow load).
+        pending = this.adaptiveQuality ? this.adaptiveQuality.measure(compose) : compose();
         this._pendingBitmapComposes.set(key, pending);
       }
       try {
@@ -782,6 +863,7 @@ export class CogImageryProvider {
           err,
         );
       } finally {
+        if (!shared) this.syncAdaptiveMaximumLevel();
         if (this._pendingBitmapComposes.get(key) === pending) {
           this._pendingBitmapComposes.delete(key);
         }

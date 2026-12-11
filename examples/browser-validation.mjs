@@ -13,6 +13,8 @@
  *     (Int16 / Float64)
  *   - IndexedDB persistent cache (2.2): metadata + decoded tiles
  *     round-trip across cache instances (reload simulation)
+ *   - Adaptive quality (2.3): controller observes metadata + tile
+ *     loads and the provider cap tracks it
  *   - ZSTD failing with an explicit message where unsupported
  *
  * Usage:  npm run build && node examples/browser-validation.mjs
@@ -109,7 +111,7 @@ function validationPage() {
 <script src="/cesium/Cesium.js"></script>
 </head><body>
 <script type="module">
-import { RangeFetcher, readCogMetadata, decodeCogTile, decodeCogTileSamples, decodeCogTileFloat32, createCogWorkerDecoder, CogIdbCache, getCogCrs, getCogLonLatBounds, computeTileNativeCoords } from '/dist/core/index.js';
+import { RangeFetcher, readCogMetadata, decodeCogTile, decodeCogTileSamples, decodeCogTileFloat32, createCogWorkerDecoder, CogIdbCache, AdaptiveQualityController, getCogCrs, getCogLonLatBounds, computeTileNativeCoords } from '/dist/core/index.js';
 import { CogImageryProvider, CogTerrainProvider } from '/dist/cesium/index.js';
 
 const results = [];
@@ -292,6 +294,26 @@ async function run() {
       'persistent=' + first.persistent + ' metaEtag=' + meta.etag + ' samples=' + tileHit?.data?.length + ' staleMiss=' + (staleMiss === undefined));
     await second.clear();
   } catch (e) { check('IndexedDB persistent cache round-trip', false, e.message); }
+
+  // 11) Adaptive quality wiring (2.3): a provider given a controller
+  // observes metadata + tile loads; with a generous threshold on the
+  // fast local server the cap stays at the initial maximum.
+  try {
+    const controller = new AdaptiveQualityController({ initialMaximumLevel: 18, targetTileMs: 60000 });
+    const provider = new CogImageryProvider({
+      url: cog('test_webp.tif'), cesium: window.Cesium, rangeFetcher: fetcher,
+      adaptiveQuality: controller,
+    });
+    await provider.readyPromise;
+    const before = controller.observations;
+    const bitmap = await provider.requestImage(2, 1, 2);
+    const ok = provider.adaptiveQuality === controller && before >= 1
+      && controller.observations > before && provider.maximumLevel === 18 && !!bitmap;
+    check('adaptive quality wiring (observations + cap)', ok,
+      'before=' + before + ' after=' + controller.observations + ' maximumLevel=' + provider.maximumLevel);
+    bitmap?.close?.();
+    provider.dispose();
+  } catch (e) { check('adaptive quality wiring (observations + cap)', false, e.message); }
 
   decoder?.dispose();
   return results;

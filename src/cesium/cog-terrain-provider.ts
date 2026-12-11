@@ -59,6 +59,11 @@
  */
 
 import {
+  AdaptiveQualityController,
+  AdaptiveQualityOptions,
+  resolveAdaptiveQualityController,
+} from '../core/adaptive-quality';
+import {
   CogIdbCache,
   CogIdbCacheOptions,
   resolveCogIdbCache,
@@ -145,6 +150,19 @@ export interface CogTerrainProviderOptions {
    * IndexedDB is unavailable.
    */
   idbCache?: boolean | CogIdbCache | CogIdbCacheOptions;
+  /**
+   * Bandwidth-aware adaptive quality (IMPROVEMENTS 2.3, opt-in):
+   * measure the first Range requests (metadata) and tile loads; when
+   * loads are slow, cap the served zoom level (one level per slow
+   * load, two per severe load; also clamped by the pixel-derived
+   * maximum). Requests above the cap report no tile data / return
+   * `undefined`, so Cesium falls back to the parent terrain instead
+   * of streaming deep levels over a slow link. `true` uses the
+   * defaults (slow > 1500 ms); pass an options object to tune
+   * thresholds (`targetTileMs`, `severeTileMs`, `minimumLevel`,
+   * `allowUpgrade`) or a shared {@link AdaptiveQualityController}.
+   */
+  adaptiveQuality?: boolean | AdaptiveQualityController | AdaptiveQualityOptions;
 }
 
 /**
@@ -198,6 +216,12 @@ export class CogTerrainProvider {
    * `deleteByUrl()` to drop stored data explicitly.
    */
   readonly idbCache?: CogIdbCache;
+  /**
+   * Adaptive-quality controller (2.3), or `undefined` when not opted
+   * in. Its effective maximum level also caps the pixel-derived
+   * `maximumLevel` (see `initialize()` / `getTileDataAvailable`).
+   */
+  readonly adaptiveQuality?: AdaptiveQualityController;
   private readonly _ownsWorkerDecoder: boolean;
   private readonly _prefetchNeighbors: boolean;
   /** Pan-direction tracker: favours prefetch along the movement direction. */
@@ -237,6 +261,10 @@ export class CogTerrainProvider {
         ? createCogWorkerDecoderForUrl(options.cogWorkerUrl, options.cogWorkerPoolSize ?? 1)
         : undefined);
     this.idbCache = resolveCogIdbCache(options.idbCache);
+    this.adaptiveQuality = resolveAdaptiveQualityController(options.adaptiveQuality, {
+      initialMaximumLevel: this.maximumLevel,
+      minimumLevel: this.minimumLevel,
+    });
     this._prefetchNeighbors = options.prefetchNeighbors ?? false;
     this.availability = new Cesium.TileAvailability(this.tilingScheme, 22);
 
@@ -254,11 +282,26 @@ export class CogTerrainProvider {
       const hit = await idb.getMetadata(url);
       if (hit) return hit;
     }
-    const metadata = this.workerDecoder
-      ? await this.workerDecoder.readMetadata(url)
-      : await readCogMetadata(url, this.rangeFetcher);
+    const load = (): Promise<TiffMetadata> =>
+      this.workerDecoder
+        ? this.workerDecoder.readMetadata(url)
+        : readCogMetadata(url, this.rangeFetcher);
+    // The first Range requests of a session: time them for the
+    // adaptive-quality controller (cached hits above stay unmeasured).
+    const metadata = this.adaptiveQuality
+      ? await this.adaptiveQuality.measure(load)
+      : await load();
     if (idb) await idb.putMetadata(url, metadata);
+    this.syncAdaptiveMaximumLevel();
     return metadata;
+  }
+
+  /** Lower `maximumLevel` to the adaptive-quality cap when it is deeper. */
+  private syncAdaptiveMaximumLevel(): void {
+    const aq = this.adaptiveQuality;
+    if (aq) {
+      this.maximumLevel = Math.min(this.maximumLevel, aq.maximumLevel);
+    }
   }
 
   /**
@@ -309,6 +352,15 @@ export class CogTerrainProvider {
       this.minimumLevel,
       Math.min(18, Math.min(this.maximumLevel, Number.isFinite(derivedMax) ? derivedMax : 18)),
     );
+    // Adaptive quality (2.3): the pixel-derived limit becomes the
+    // controller's ceiling — slow first loads may already cap below
+    // it, and later tile loads lower `maximumLevel` via
+    // `syncAdaptiveMaximumLevel` (availability below registers only
+    // up to the capped level).
+    if (this.adaptiveQuality) {
+      this.adaptiveQuality.setInitialMaximumLevel(this.maximumLevel);
+      this.syncAdaptiveMaximumLevel();
+    }
 
     // Register availability: every tiling-scheme tile intersecting the COG
     // extent, for each served level.
@@ -392,10 +444,31 @@ export class CogTerrainProvider {
     scheduleTilePrefetch(coords, (px, py, plevel) => this.loadTileGeometry(px, py, plevel));
   }
 
-  /** Uncached-on-entry geometry load (internal tiles still use the height cache). */
+  /**
+   * Timed front-end of {@link loadTileGeometryNow}: with adaptive
+   * quality enabled (2.3) each geometry load is measured and slow
+   * loads lower the served level cap for subsequent requests.
+   */
   private async loadTileGeometry(x: number, y: number, level: number): Promise<any> {
+    const aq = this.adaptiveQuality;
+    if (!aq) return this.loadTileGeometryNow(x, y, level);
+    try {
+      return await aq.measure(() => this.loadTileGeometryNow(x, y, level));
+    } finally {
+      this.syncAdaptiveMaximumLevel();
+    }
+  }
+
+  /** Uncached-on-entry geometry load (internal tiles still use the height cache). */
+  private async loadTileGeometryNow(x: number, y: number, level: number): Promise<any> {
     if (!this.ready) {
       await this.readyPromise;
+    }
+    // Adaptive cap (2.3) + configured range: above the cap Cesium
+    // should already have been told "no data" (getTileDataAvailable);
+    // direct callers get the same fallback (`undefined`).
+    if (level < this.minimumLevel || level > this.maximumLevel) {
+      return undefined;
     }
     const metadata = this._metadata;
     const bounds = this._bounds;
