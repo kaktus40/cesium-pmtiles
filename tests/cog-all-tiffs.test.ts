@@ -9,8 +9,10 @@
  *   bits1: 255 * (((x//8)+(y//8)) % 2)
  * Coverage: planar-separate (tiled+stripped), stripped chunky, big-endian,
  * BigTIFF LE/BE, predictor 3 multi-sample (chunky+planar), Float64/Int16/
- * Uint32/half-float/Int8/1-bit samples, CMYK + RGBA + gray-alpha, and the
- * explicit-error codecs (JPEG/WebP need a browser; ZSTD/LZMA/CCITT here).
+ * Uint32/half-float/Int8/1-bit samples, CMYK + RGBA + gray-alpha, the
+ * explicit-error codecs (JPEG/WebP need a browser; ZSTD/LZMA/CCITT here),
+ * and non-square internal tiles (16x48 / 48x16 blocks, partial edge
+ * blocks, full-image compose — IMPROVEMENTS 2.4).
  */
 import { createReadStream, statSync } from 'node:fs';
 import { createServer, Server } from 'node:http';
@@ -24,6 +26,14 @@ import {
   readCogMetadata,
 } from '../src/core/cog-decoder';
 import { CogWorkerDecoder, CogWorkerDecodeRequest, CogWorkerLike, runCogWorkerJob } from '../src/core/cog-worker';
+import {
+  CogTileSampleCache,
+  composeRasterTile,
+  computeTileNativeCoords,
+  loadSourceTiles,
+  prepareRasterSource,
+} from '../src/core/cog-rasterize';
+import { getCogCrs } from '../src/core/cog-geo';
 import { CogTerrainProvider } from '../src/cesium/cog-terrain-provider';
 import { PlanarConfiguration, TiffCompression } from '../src/core/cog-types';
 
@@ -430,6 +440,136 @@ describe('all-TIFF layouts and codecs (GDAL fixtures over HTTP Range)', () => {
     } finally {
       decoder.dispose();
     }
+  });
+
+  it('non-square internal tiles: metadata + exact samples incl. partial edge blocks (2.4)', async () => {
+    const fetcher = new RangeFetcher();
+    // Tall blocks 16x48: 4 cols x 2 rows (bottom row partial: 16 high).
+    const tallUrl = `${baseUrl}/test_tiled_nonsquare_tall.tif`;
+    const tallMeta = await readCogMetadata(tallUrl, fetcher);
+    expect([tallMeta.tileWidth, tallMeta.tileLength]).toEqual([16, 48]);
+    expect(tallMeta.tileOffsets).toHaveLength(8);
+    const tallTile = await decodeCogTileSamples(tallUrl, fetcher, tallMeta, 16, 0);
+    expect([tallTile.width, tallTile.height]).toEqual([16, 48]);
+    // local (5,3) -> global (21,3): R=85, G=215, B=226.
+    expect(rgbAt(tallTile.data, 16, 3, 5, 3)).toEqual([85, 215, 226]);
+    const tallEdge = await decodeCogTileSamples(tallUrl, fetcher, tallMeta, 0, 48);
+    expect([tallEdge.width, tallEdge.height]).toEqual([16, 16]);
+    // local (5,3) -> global (5,51): R=21, G=103, B=194.
+    expect(rgbAt(tallEdge.data, 16, 3, 5, 3)).toEqual([21, 103, 194]);
+
+    // Wide blocks 48x16: 2 cols x 4 rows (right col partial: 16 wide).
+    const wideUrl = `${baseUrl}/test_tiled_nonsquare_wide.tif`;
+    const wideMeta = await readCogMetadata(wideUrl, fetcher);
+    expect([wideMeta.tileWidth, wideMeta.tileLength]).toEqual([48, 16]);
+    expect(wideMeta.tileOffsets).toHaveLength(8);
+    const wideTile = await decodeCogTileSamples(wideUrl, fetcher, wideMeta, 48, 0);
+    expect([wideTile.width, wideTile.height]).toEqual([16, 16]);
+    // local (3,2) -> global (51,2): R=170, G=247, B=197.
+    expect(rgbAt(wideTile.data, 16, 3, 3, 2)).toEqual([170, 247, 197]);
+    const wideFull = await decodeCogTileSamples(wideUrl, fetcher, wideMeta, 0, 16);
+    expect([wideFull.width, wideFull.height]).toEqual([48, 16]);
+    // local (40,5) -> global (40,21): R=232, G=198, B=189.
+    expect(rgbAt(wideFull.data, 48, 3, 40, 5)).toEqual([232, 198, 189]);
+  });
+
+  it('non-square Int16 DEM: Float32 decode incl. partial block (2.4)', async () => {
+    const fetcher = new RangeFetcher();
+    const url = `${baseUrl}/test_terrain_nonsquare.tif`;
+    const meta = await readCogMetadata(url, fetcher);
+    expect([meta.tileWidth, meta.tileLength]).toEqual([16, 48]);
+    // Partial bottom block at pixel (16,48): 16x16; formula 3x+7y-1000.
+    const tile = await decodeCogTileFloat32(url, fetcher, meta, 16, 48);
+    expect([tile.width, tile.height]).toEqual([16, 16]);
+    expect(tile.heights[3 * 16 + 2]).toBeCloseTo(-589, 5); // global (18,51)
+    expect(tile.heights[0]).toBeCloseTo(3 * 16 + 7 * 48 - 1000, 5); // global (16,48)
+  });
+
+  it('full-image compose over non-square tiles is pixel-exact across block boundaries (2.4)', async () => {
+    for (const name of ['test_tiled_nonsquare_tall.tif', 'test_tiled_nonsquare_wide.tif']) {
+      const fetcher = new RangeFetcher();
+      const url = `${baseUrl}/${name}`;
+      const meta = await readCogMetadata(url, fetcher);
+      const source = prepareRasterSource({ url, metadata: meta });
+      await loadSourceTiles(new CogTileSampleCache(fetcher), source, {
+        minX: 0,
+        minY: 0,
+        maxX: 64,
+        maxY: 64,
+      });
+      // Native coords at every pixel centre (origin (0,64), 1-degree pixels).
+      const coords = new Float32Array(64 * 64 * 2);
+      for (let y = 0; y < 64; y++) {
+        for (let x = 0; x < 64; x++) {
+          coords[(y * 64 + x) * 2] = x + 0.5;
+          coords[(y * 64 + x) * 2 + 1] = 64 - (y + 0.5);
+        }
+      }
+      const rgba = composeRasterTile({
+        sources: [source],
+        mode: 'single',
+        nativeCoords: coords,
+        outputWidth: 64,
+        outputHeight: 64,
+        uint16StretchMax: 65535,
+      });
+      for (let y = 0; y < 64; y++) {
+        for (let x = 0; x < 64; x++) {
+          const o = (y * 64 + x) * 4;
+          expect([rgba[o], rgba[o + 1], rgba[o + 2], rgba[o + 3]]).toEqual([
+            (3 * x + 5 * y + 7) % 256,
+            (x + 200 - 2 * y) % 256,
+            (250 - x - y) % 256,
+            255,
+          ]);
+        }
+      }
+    }
+  });
+
+  it('computeTileNativeCoords handles a non-square output tile', async () => {
+    const meta = await metaOf('test_tiled_nonsquare_tall.tif');
+    const mercY = (latDeg: number) => Math.log(Math.tan(Math.PI / 4 + (latDeg * Math.PI) / 360));
+    const invMercY = (m: number) => ((2 * Math.atan(Math.exp(m)) - Math.PI / 2) * 180) / Math.PI;
+    const { nativeCoords, bbox } = computeTileNativeCoords({
+      crs: getCogCrs(meta),
+      extent: { west: 0, south: 0, east: 64, north: 64 },
+      outputWidth: 7,
+      outputHeight: 3,
+    });
+    expect(nativeCoords.length).toBe(7 * 3 * 2);
+    const rowLat = (row: number) =>
+      invMercY(mercY(64) + ((mercY(0) - mercY(64)) * (row + 0.5)) / 3);
+    // First pixel (col 0, row 0) and last (col 6, row 2).
+    expect(nativeCoords[0]).toBeCloseTo((64 * 0.5) / 7, 5);
+    expect(nativeCoords[1]).toBeCloseTo(rowLat(0), 5);
+    expect(nativeCoords[40]).toBeCloseTo((64 * 6.5) / 7, 5);
+    expect(nativeCoords[41]).toBeCloseTo(rowLat(2), 5);
+    // bbox values derive from the Float32Array coords, hence closeTo.
+    expect(bbox.minX).toBeCloseTo((64 * 0.5) / 7, 5);
+    expect(bbox.maxX).toBeCloseTo((64 * 6.5) / 7, 5);
+    expect(bbox.minY).toBeCloseTo(rowLat(2), 5);
+    expect(bbox.maxY).toBeCloseTo(rowLat(0), 5);
+  });
+
+  it('heightmap terrain over a non-square-block DEM (2.4)', async () => {
+    const fakeCesium = makeFakeCesium();
+    const terrain = new CogTerrainProvider({
+      url: `${baseUrl}/test_terrain_nonsquare.tif`,
+      cesium: fakeCesium,
+      rangeFetcher: new RangeFetcher(),
+      width: 65,
+      height: 65,
+    });
+    await terrain.readyPromise;
+    const data = await terrain.requestTileGeometry(0, 0, 0);
+    expect(data).toBeInstanceOf(fakeCesium.HeightmapTerrainData);
+    const buffer = (data as any).options.buffer as Float32Array;
+    expect(buffer[0]).toBeCloseTo(-1000, 1); // NW corner = DEM (0,0)
+    // SE corner ≈ DEM (63,63): 3*63+7*63-1000 = -370.
+    const se = buffer[64 * 65 + 64]!;
+    expect(se).toBeGreaterThan(-375);
+    expect(se).toBeLessThan(-365);
   });
 });
 

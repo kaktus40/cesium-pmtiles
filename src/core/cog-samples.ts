@@ -369,23 +369,49 @@ export async function fetchTypedTileSamples(
     );
   }
   const blockRow = Math.floor(blockIndex / tilesAcross);
+  const blockCol = blockIndex % tilesAcross;
   const blockW = shape.layout === 'stripped' ? width : tileW;
   const blockH =
     shape.layout === 'stripped'
       ? Math.min(shape.rowsPerStrip ?? tileL, height - blockRow * tileL)
       : tileL;
+  // Edge blocks are stored padded to the full block size (predictor undo
+  // below therefore works on blockW x blockH), but the returned tile is
+  // trimmed to the image remainder — `finish` crops after decoding, so
+  // `width`/`height` are "internal tile size, except at image edges"
+  // (see DecodedSamplesTile). Stripped layouts are already trimmed via
+  // blockH above (single block column spans the full width).
+  const trimW = shape.layout === 'stripped' ? blockW : Math.min(tileW, width - blockCol * tileW);
+  const trimH = shape.layout === 'stripped' ? blockH : Math.min(tileL, height - blockRow * tileL);
   const bps = bits / 8;
   const sppPredictor = separate ? 1 : spp;
 
-  const finish = (typed: TypedSamples): DecodedSamplesTile => ({
-    width: blockW,
-    height: blockH,
-    samplesPerPixel: spp,
-    bitsPerSample: typed.bitsPerSample,
-    data: typed.data,
-    sampleFormat: typed.sampleFormat,
-    ...(shape.extraSamples ? { extraSamples: shape.extraSamples } : {}),
-  });
+  const finish = (typed: TypedSamples): DecodedSamplesTile => {
+    let data = typed.data;
+    if (
+      (trimW !== blockW || trimH !== blockH) &&
+      data.length === blockW * blockH * spp
+    ) {
+      const Ctor = data.constructor as new (length: number) => TileSampleData;
+      const cropped = new Ctor(trimW * trimH * spp);
+      for (let row = 0; row < trimH; row++) {
+        cropped.set(
+          data.subarray(row * blockW * spp, row * blockW * spp + trimW * spp) as TileSampleData,
+          row * trimW * spp,
+        );
+      }
+      data = cropped;
+    }
+    return {
+      width: trimW,
+      height: trimH,
+      samplesPerPixel: spp,
+      bitsPerSample: typed.bitsPerSample,
+      data,
+      sampleFormat: typed.sampleFormat,
+      ...(shape.extraSamples ? { extraSamples: shape.extraSamples } : {}),
+    };
+  };
 
   // Image codecs (JPEG/WebP): pixels straight from the browser decoder.
   if (shape.compression === TiffCompression.Jpeg || shape.compression === TiffCompression.OJopeg || shape.compression === TiffCompression.Webp) {

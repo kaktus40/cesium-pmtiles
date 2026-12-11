@@ -108,6 +108,19 @@ def main():
         # Chunky stripped.
         ("test_stripped_chunky.tif", src_rgb,
          ["BLOCKYSIZE=8", "COMPRESS=DEFLATE", "PREDICTOR=2"]),
+        # Non-square internal tiles (IMPROVEMENTS 2.4): tall 16x48 blocks
+        # (partial 16-high bottom row) and wide 48x16 blocks (partial
+        # 16-wide right column) over the same 64x64 RGB source, plus a
+        # tall-block Int16 DEM for the terrain path.
+        ("test_tiled_nonsquare_tall.tif", src_rgb,
+         ["TILED=YES", "BLOCKXSIZE=16", "BLOCKYSIZE=48",
+          "COMPRESS=DEFLATE", "PREDICTOR=2"]),
+        ("test_tiled_nonsquare_wide.tif", src_rgb,
+         ["TILED=YES", "BLOCKXSIZE=48", "BLOCKYSIZE=16",
+          "COMPRESS=DEFLATE", "PREDICTOR=2"]),
+        ("test_terrain_nonsquare.tif", src_i16,
+         ["TILED=YES", "BLOCKXSIZE=16", "BLOCKYSIZE=48",
+          "COMPRESS=LZW", "PREDICTOR=2"]),
         ("test_stripped_gray.tif", src_gray,
          ["BLOCKYSIZE=16", "COMPRESS=LZW", "PREDICTOR=2"]),
         # Big-endian classic TIFF and BigTIFF (LE + BE).

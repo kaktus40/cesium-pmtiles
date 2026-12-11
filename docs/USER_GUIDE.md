@@ -157,7 +157,7 @@ flowchart LR
 | Area | Supported |
 | :--- | :--- |
 | File flavour / byte order | Classic TIFF magic 42 and BigTIFF magic 43; little-endian (`II`) and big-endian (`MM`) |
-| Block layout | Tiled (tags 322–325) and stripped (tags 273/278/279); chunky and planar-separate samples |
+| Block layout | Tiled (tags 322–325) and stripped (tags 273/278/279); chunky and planar-separate samples. Internal tiles need not be square (e.g. 16×48 or 48×16 blocks work), and partial edge blocks are trimmed to the image remainder |
 | Stream compression | None (1), LZW (5), Deflate (8 and legacy 32946), PackBits (32773); ZSTD (50000) only where `DecompressionStream('zstd')` exists |
 | Image compression | JPEG (7, incl. tag-347 JPEG tables; OJPEG 6 treated the same) and WebP (50001) via the browser/worker `createImageBitmap` decoder |
 | Predictors | 1 (none), 2 (integer differencing), 3 (floating-point — any sample count, chunky or planar-separate, either byte order) |
