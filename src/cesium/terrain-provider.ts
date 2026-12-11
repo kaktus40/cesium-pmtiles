@@ -16,10 +16,21 @@
  * decodes the four same-level neighbours of every served tile into
  * that cache (availability-filtered), trading speculative decodes for
  * pan latency.
+ *
+ * Optional adaptive quality (`adaptiveQuality`, parity with the COG
+ * terrain provider): the archive init and each uncached tile load are
+ * timed by the shared core controller; slow loads lower the served
+ * level cap, above-cap levels are reported unavailable (Cesium falls
+ * back to the parent tile) and direct requests return `undefined`.
  */
 // Specific-module imports (not the `../core` barrel): keeps the
 // `pmtiles` bundle entry's import graph free of the COG decoder, so
 // PMTiles-only consumers never ship it (see `src/entries/pmtiles.ts`).
+import {
+  AdaptiveQualityController,
+  AdaptiveQualityOptions,
+  resolveAdaptiveQualityController,
+} from '../core/adaptive-quality';
 import { toStandaloneArrayBuffer } from '../core/array-buffer';
 import { decompressGzip, isGzipBytes } from '../core/gzip';
 import { PromiseLruCache } from '../core/promise-lru-cache';
@@ -69,6 +80,24 @@ export interface PMTilesTerrainProviderOptions {
    * (or, without ranges, the pyramid bounds) allow.
    */
   prefetchNeighbors?: boolean;
+  /**
+   * Highest zoom level served (default 22, further limited by the
+   * deepest level present in `layer.json` availability when coding
+   * ranges are published). The adaptive-quality controller mirrors
+   * its effective cap here.
+   */
+  maximumLevel?: number;
+  /**
+   * Bandwidth-aware adaptive quality (opt-in, parity with the COG
+   * terrain provider): time the archive init and each uncached tile
+   * load; slow loads lower the served level cap (one level per slow
+   * load, two per severe load), above-cap levels report unavailable
+   * via `getTileDataAvailable` so Cesium falls back to the parent,
+   * and direct above-cap requests return `undefined`. `true` uses
+   * the defaults (slow > 1500 ms); pass an options object to tune
+   * thresholds or a shared {@link AdaptiveQualityController}.
+   */
+  adaptiveQuality?: boolean | AdaptiveQualityController | AdaptiveQualityOptions;
 }
 
 /**
@@ -82,6 +111,15 @@ export class PMTilesTerrainProvider {
   readonly hasWaterMask: boolean;
   readonly hasVertexNormals: boolean;
   readonly availability: any;
+  /**
+   * Deepest level served: starts at the `maximumLevel` option
+   * (default 22), is clamped to the deepest `layer.json` availability
+   * level during init, and is lowered further by the adaptive-quality
+   * controller (when enabled) as slow loads are observed.
+   */
+  maximumLevel: number;
+  /** Adaptive-quality controller, or `undefined` when not opted in. */
+  readonly adaptiveQuality?: AdaptiveQualityController;
   ready = false;
   readonly readyPromise: Promise<boolean>;
 
@@ -112,9 +150,33 @@ export class PMTilesTerrainProvider {
       { isCacheable: (mesh) => mesh !== null },
     );
     this.prefetchNeighbors = options.prefetchNeighbors ?? false;
+    this.maximumLevel = Math.max(0, Math.floor(options.maximumLevel ?? 22) || 0);
+    this.adaptiveQuality = resolveAdaptiveQualityController(options.adaptiveQuality, {
+      initialMaximumLevel: this.maximumLevel,
+      minimumLevel: 0,
+    });
     this.availability = new Cesium.TileAvailability(this.tilingScheme, 22);
 
-    this.readyPromise = this.initialize();
+    // The archive init (first Range requests of the session) is the
+    // controller's first timing signal, like the COG metadata read.
+    const aq = this.adaptiveQuality;
+    this.readyPromise = aq
+      ? (async () => {
+          try {
+            return await aq.measure(() => this.initialize());
+          } finally {
+            this.syncAdaptiveMaximumLevel();
+          }
+        })()
+      : this.initialize();
+  }
+
+  /** Mirror the adaptive-quality cap onto the public `maximumLevel`. */
+  private syncAdaptiveMaximumLevel(): void {
+    const aq = this.adaptiveQuality;
+    if (aq) {
+      this.maximumLevel = Math.min(this.maximumLevel, aq.maximumLevel);
+    }
   }
 
   private async initialize(): Promise<boolean> {
@@ -126,17 +188,33 @@ export class PMTilesTerrainProvider {
         : ((rawMeta as Record<string, any>) ?? {});
     this.layerJson = meta;
 
+    let derivedMaximumLevel = this.maximumLevel;
     if (Array.isArray(this.layerJson.available)) {
       const levels = this.layerJson.available as Array<
         Array<{ startX: number; startY: number; endX: number; endY: number }>
       >;
+      let deepestPublishedLevel = -1;
       for (let level = 0; level < levels.length; level++) {
         const ranges = levels[level];
         if (!ranges) continue;
+        if (ranges.length > 0) deepestPublishedLevel = level;
         for (const r of ranges) {
           this.availability.addAvailableTileRange(level, r.startX, r.startY, r.endX, r.endY);
         }
       }
+      if (deepestPublishedLevel >= 0) {
+        derivedMaximumLevel = Math.min(this.maximumLevel, deepestPublishedLevel);
+      }
+    }
+    // The deepest published availability level becomes the served
+    // ceiling (without ranges the configured maximumLevel stands);
+    // adaptive quality then caps below it from observed durations.
+    // (The init measurement observes afterwards, in `measure`'s
+    // finally, so a slow init downgrades from this ceiling.)
+    this.maximumLevel = derivedMaximumLevel;
+    if (this.adaptiveQuality) {
+      this.adaptiveQuality.setInitialMaximumLevel(this.maximumLevel);
+      this.syncAdaptiveMaximumLevel();
     }
 
     this.ready = true;
@@ -153,6 +231,10 @@ export class PMTilesTerrainProvider {
 
   getTileDataAvailable(x: number, y: number, level: number): boolean {
     if (!this.ready) return false;
+    // Adaptive-quality cap (and the configured/derived ceiling it
+    // mirrors): above-cap levels report unavailable so Cesium falls
+    // back to the parent tile instead of streaming deep levels.
+    if (level > this.maximumLevel || this.adaptiveQuality?.isCapped(level)) return false;
     if (Array.isArray(this.layerJson.available)) {
       return this.availability.isTileAvailable(level, x, y);
     }
@@ -169,7 +251,7 @@ export class PMTilesTerrainProvider {
     level: number,
   ): Promise<DecodedQuantizedMesh | null> {
     const key = `${level}/${x}/${y}`;
-    return this.meshCache.getOrLoad(key, async (): Promise<DecodedQuantizedMesh | null> => {
+    const load = async (): Promise<DecodedQuantizedMesh | null> => {
       const tile = await this.source.getTile(level, x, y, this.requestYScheme);
       if (!tile) return null;
       let bytes: Uint8Array = new Uint8Array(tile.data);
@@ -177,6 +259,17 @@ export class PMTilesTerrainProvider {
         bytes = await decompressGzip(bytes, this.source.config.decompressGzip);
       }
       return decodeQuantizedMesh(toStandaloneArrayBuffer(bytes));
+    };
+    // Only the actual fetch+gunzip+decode is timed (cache hits reuse
+    // the loader's settled promise and are never re-observed).
+    const aq = this.adaptiveQuality;
+    return this.meshCache.getOrLoad(key, async () => {
+      if (!aq) return load();
+      try {
+        return await aq.measure(load);
+      } finally {
+        this.syncAdaptiveMaximumLevel();
+      }
     });
   }
 
@@ -198,6 +291,12 @@ export class PMTilesTerrainProvider {
   }
 
   async requestTileGeometry(x: number, y: number, level: number): Promise<any> {
+    // Above the adaptive cap (or the configured ceiling) Cesium
+    // should already have been told "no data"; direct callers get
+    // the same fallback (`undefined` = use the parent tile).
+    if (level > this.maximumLevel || this.adaptiveQuality?.isCapped(level)) {
+      return undefined;
+    }
     const mesh = await this.decodeTileGeometry(x, y, level);
     if (!mesh) {
       return undefined;

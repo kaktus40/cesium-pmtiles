@@ -20,10 +20,20 @@
  *     serving a tile also decodes its four same-level neighbours into
  *     the caches above, so axis-aligned pans hit warm entries. Off by
  *     default because speculative decodes cost bandwidth on misses.
+ *   - Optional adaptive quality (`adaptiveQuality`, item 2 parity with
+ *     the COG providers): the archive init and each uncached tile
+ *     load are timed by the shared core controller; slow loads lower
+ *     the served level cap and deeper requests are served from the
+ *     capped ancestor tile (floor-division works in XYZ and TMS alike).
  */
 // Specific-module imports (not the `../core` barrel): keeps the
 // `pmtiles` bundle entry's import graph free of the COG decoder, so
 // PMTiles-only consumers never ship it (see `src/entries/pmtiles.ts`).
+import {
+  AdaptiveQualityController,
+  AdaptiveQualityOptions,
+  resolveAdaptiveQualityController,
+} from '../core/adaptive-quality';
 import { PromiseLruCache } from '../core/promise-lru-cache';
 import { ShardedPMTilesSource } from '../core/sharded-source';
 import { YScheme } from '../core/types';
@@ -69,6 +79,19 @@ export interface PMTilesImageryProviderOptions {
    * tiles are known to be re-read (e.g. local/shared datasets).
    */
   prefetchNeighbors?: boolean;
+  /**
+   * Bandwidth-aware adaptive quality (opt-in, parity with the COG
+   * imagery provider): time the archive init and each uncached tile
+   * fetch/decode; slow loads lower the served level cap (one level
+   * per slow load, two per severe load) and requests deeper than the
+   * cap are served from the capped ancestor tile, upscaled by Cesium.
+   * `true` uses the defaults (slow > 1500 ms); pass an options object
+   * to tune thresholds (`targetTileMs`, `severeTileMs`,
+   * `minimumLevel`, `allowUpgrade`, injectable `now`) or a shared
+   * {@link AdaptiveQualityController}. The effective cap is mirrored
+   * on the public `maximumLevel` property.
+   */
+  adaptiveQuality?: boolean | AdaptiveQualityController | AdaptiveQualityOptions;
 }
 
 /**
@@ -80,7 +103,14 @@ export class PMTilesImageryProvider {
   readonly tileWidth: number;
   readonly tileHeight: number;
   readonly minimumLevel: number;
-  readonly maximumLevel: number;
+  /**
+   * Deepest level served. Starts at the `maximumLevel` option; the
+   * adaptive-quality controller (when enabled) lowers it as slow
+   * loads are observed — read it fresh rather than caching the value.
+   */
+  maximumLevel: number;
+  /** Adaptive-quality controller, or `undefined` when not opted in. */
+  readonly adaptiveQuality?: AdaptiveQualityController;
   readonly rectangle: any;
   readonly credit: any;
   readonly hasAlphaChannel = true;
@@ -89,6 +119,8 @@ export class PMTilesImageryProvider {
   readonly readyPromise: Promise<boolean>;
 
   private readonly requestYScheme: YScheme;
+  /** Configured `maximumLevel` ceiling the adaptive cap can never exceed. */
+  private readonly configuredMaximumLevel: number;
   private emptyTilePromise?: Promise<ImageBitmap>;
   private readonly prefetchNeighbors: boolean;
   /** Pan-direction tracker: favours prefetch along the movement direction. */
@@ -108,6 +140,11 @@ export class PMTilesImageryProvider {
     this.tileHeight = options.tileHeight ?? 256;
     this.minimumLevel = options.minimumLevel ?? 0;
     this.maximumLevel = options.maximumLevel ?? 20;
+    this.configuredMaximumLevel = this.maximumLevel;
+    this.adaptiveQuality = resolveAdaptiveQualityController(options.adaptiveQuality, {
+      initialMaximumLevel: this.maximumLevel,
+      minimumLevel: this.minimumLevel,
+    });
     this.rectangle = options.rectangle ?? this.tilingScheme.rectangle;
     this.credit = options.credit ? new Cesium.Credit(options.credit) : undefined;
     this.errorEvent = new Cesium.Event();
@@ -124,7 +161,27 @@ export class PMTilesImageryProvider {
     );
     this.prefetchNeighbors = options.prefetchNeighbors ?? false;
 
-    this.readyPromise = this.source.init().then(() => true);
+    // The archive init (first Range requests of the session) is the
+    // adaptive-quality controller's first timing signal, exactly like
+    // the COG metadata read; cached tile revisits stay unmeasured.
+    const init = (): Promise<boolean> => this.source.init().then(() => true);
+    const aq = this.adaptiveQuality;
+    this.readyPromise = aq
+      ? (async () => {
+          try {
+            return await aq.measure(init);
+          } finally {
+            this.syncAdaptiveMaximumLevel();
+          }
+        })()
+      : init();
+  }
+
+  /** Mirror the adaptive-quality cap onto the public `maximumLevel`. */
+  private syncAdaptiveMaximumLevel(): void {
+    if (this.adaptiveQuality) {
+      this.maximumLevel = Math.min(this.configuredMaximumLevel, this.adaptiveQuality.maximumLevel);
+    }
   }
 
   getTileCredits(): any[] {
@@ -150,21 +207,29 @@ export class PMTilesImageryProvider {
     level: number,
   ): Promise<ImageBitmap | undefined> {
     const key = `${level}/${x}/${y}`;
-    return this.bitmapCache.getOrLoad(
-      key,
-      async (): Promise<ImageBitmap | undefined> => {
-        const tile = await this.source.getTile(level, x, y, this.requestYScheme);
-        if (!tile) return undefined;
-        const mime =
-          tile.tileType === 4
-            ? 'image/webp'
-            : tile.tileType === 3
-              ? 'image/jpeg'
-              : 'image/png';
-        const blob = new Blob([tile.data], { type: mime });
-        return createImageBitmap(blob);
-      },
-    );
+    const load = async (): Promise<ImageBitmap | undefined> => {
+      const tile = await this.source.getTile(level, x, y, this.requestYScheme);
+      if (!tile) return undefined;
+      const mime =
+        tile.tileType === 4
+          ? 'image/webp'
+          : tile.tileType === 3
+            ? 'image/jpeg'
+            : 'image/png';
+      const blob = new Blob([tile.data], { type: mime });
+      return createImageBitmap(blob);
+    };
+    // Only the actual fetch+decode is timed (cache hits reuse the
+    // loader's promise, so revisits are never re-observed).
+    const aq = this.adaptiveQuality;
+    return this.bitmapCache.getOrLoad(key, async () => {
+      if (!aq) return load();
+      try {
+        return await aq.measure(load);
+      } finally {
+        this.syncAdaptiveMaximumLevel();
+      }
+    });
   }
 
   /** Warm the four same-level neighbours of a served tile (opt-in). */
@@ -178,6 +243,19 @@ export class PMTilesImageryProvider {
   }
 
   async requestImage(x: number, y: number, level: number): Promise<ImageBitmap | undefined> {
+    // Adaptive quality: requests deeper than the current cap are
+    // served from the capped ancestor tile (Cesium upscales it over
+    // the requested footprint). Floor-division by 2^shift is the
+    // quadtree parent in both XYZ and TMS row conventions, so the
+    // rewrite is safe for either `requestYScheme`.
+    const aq = this.adaptiveQuality;
+    if (aq?.isCapped(level)) {
+      const cappedLevel = aq.maximumLevel;
+      const shift = level - cappedLevel;
+      x = Math.floor(x / 2 ** shift);
+      y = Math.floor(y / 2 ** shift);
+      level = cappedLevel;
+    }
     const bitmap = await this.loadDecodedTile(x, y, level);
     if (!bitmap) {
       if (typeof ImageData !== 'undefined' && typeof createImageBitmap === 'function') {
