@@ -10,6 +10,14 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "chore(deps)"
+    # Paired packages whose peer ranges must move together — separate
+    # PRs for them fail npm ci with ERESOLVE (vitest/@vitest/* in
+    # Dec 2026; eslint/@eslint/js historically). Group them.
+    groups:
+      vitest:
+        patterns: ["vitest", "@vitest/*"]
+      eslint:
+        patterns: ["eslint", "@eslint/*", "@typescript-eslint/*", "eslint-*"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
