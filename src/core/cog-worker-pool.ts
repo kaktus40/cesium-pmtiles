@@ -42,6 +42,7 @@ import {
   TiffMetadata,
 } from './cog-types';
 import {
+  CogComposedTileBitmap,
   CogWorkerComposeParams,
   CogWorkerDecoder,
   CogWorkerDecoderLike,
@@ -124,6 +125,40 @@ export class CogWorkerPool implements CogWorkerDecoderLike {
   /** Compose one RGBA tile (decode + resample), on the least-busy worker. */
   composeRgba(params: CogWorkerComposeParams): Promise<Uint8ClampedArray<ArrayBuffer>> {
     return this.dispatch((d) => d.composeRgba(params));
+  }
+
+  /**
+   * Compose one RGBA tile with a transferred `ImageBitmap` (2.1), on
+   * the least-busy child that supports `composeBitmap`. Built-in
+   * children (`CogWorkerDecoder`) always do; custom doubles may not.
+   *
+   * @throws when no child supports bitmap composition (callers fall
+   *         back to {@link composeRgba}).
+   */
+  async composeBitmap(params: CogWorkerComposeParams): Promise<CogComposedTileBitmap> {
+    if (this.disposed) {
+      throw new Error('CogWorkerPool has been disposed.');
+    }
+    let best = -1;
+    for (let i = 0; i < this.decoders.length; i++) {
+      const child = this.decoders[i] as CogWorkerDecoderLike;
+      if (typeof child.composeBitmap !== 'function') continue;
+      if (best === -1 || (this.inflight[i] ?? 0) < (this.inflight[best] ?? 0)) best = i;
+    }
+    if (best === -1) {
+      throw new Error(
+        'CogWorkerPool.composeBitmap: no child worker supports bitmap composition; use composeRgba.',
+      );
+    }
+    this.inflight[best] = (this.inflight[best] ?? 0) + 1;
+    try {
+      const child = this.decoders[best] as CogWorkerDecoderLike;
+      return await (child.composeBitmap as NonNullable<CogWorkerDecoderLike['composeBitmap']>)(
+        params,
+      );
+    } finally {
+      this.inflight[best] = Math.max(0, (this.inflight[best] ?? 0) - 1);
+    }
   }
 
   /** Parse one COG's metadata on the least-busy worker. */

@@ -8,6 +8,7 @@
  *   - real Web Worker metadata + tile decode (dist/cog-worker.js)
  *   - JPEG + WebP tiles via createImageBitmap (browser-native codecs)
  *   - CogImageryProvider with cogWorkerUrl (requestImage returns pixels)
+ *   - Worker composeBitmap: ImageBitmap transferred back (2.1)
  *   - CogTerrainProvider heightmap with a worker on non-Float32 DEMs
  *     (Int16 / Float64)
  *   - ZSTD failing with an explicit message where unsupported
@@ -106,7 +107,7 @@ function validationPage() {
 <script src="/cesium/Cesium.js"></script>
 </head><body>
 <script type="module">
-import { RangeFetcher, readCogMetadata, decodeCogTile, decodeCogTileSamples, decodeCogTileFloat32, createCogWorkerDecoder } from '/dist/core/index.js';
+import { RangeFetcher, readCogMetadata, decodeCogTile, decodeCogTileSamples, decodeCogTileFloat32, createCogWorkerDecoder, getCogCrs, getCogLonLatBounds, computeTileNativeCoords } from '/dist/core/index.js';
 import { CogImageryProvider, CogTerrainProvider } from '/dist/cesium/index.js';
 
 const results = [];
@@ -176,6 +177,37 @@ async function run() {
       'opaque=' + opaque + ' centre=[' + [centre[0], centre[1], centre[2], centre[3]].join(',') + ']');
     provider.dispose();
   } catch (e) { check('CogImageryProvider + worker requestImage', false, e.message); }
+
+  // 5b) Worker bitmap compose (2.1): ImageBitmap transferred back
+  // (worker-side OffscreenCanvas.transferToImageBitmap()), centre
+  // pixel identical to the bytes compose for the same inputs.
+  try {
+    const webpMeta = await decoder.readMetadata(cog('test_webp.tif'));
+    const bounds = getCogLonLatBounds(webpMeta);
+    const native = computeTileNativeCoords({
+      crs: getCogCrs(webpMeta), extent: bounds, outputWidth: 16, outputHeight: 16,
+    });
+    const composeParams = {
+      sources: [{ url: cog('test_webp.tif'), metadata: webpMeta }],
+      mode: 'single', nativeCoords: native.nativeCoords,
+      outputWidth: 16, outputHeight: 16, uint16StretchMax: 65535,
+    };
+    const { bitmap: viaBitmap, rgba: viaBitmapRgba } = await decoder.composeBitmap(composeParams);
+    const viaBytes = await decoder.composeRgba(composeParams);
+    const tmp = new OffscreenCanvas(16, 16);
+    const tctx = tmp.getContext('2d');
+    tctx.drawImage(viaBitmap, 0, 0);
+    const centrePx = tctx.getImageData(8, 8, 1, 1).data;
+    const o = (8 * 16 + 8) * 4;
+    const samePx = centrePx[0] === viaBytes[o] && centrePx[1] === viaBytes[o + 1]
+      && centrePx[2] === viaBytes[o + 2] && centrePx[3] === viaBytes[o + 3];
+    check('worker composeBitmap (ImageBitmap transfer)', viaBitmap instanceof ImageBitmap
+      && viaBitmap.width === 16 && viaBitmap.height === 16 && samePx && centrePx[3] === 255
+      && viaBitmapRgba instanceof Uint8ClampedArray && viaBitmapRgba.length === 16 * 16 * 4
+      && viaBitmapRgba[o] === viaBytes[o] && viaBitmapRgba[o + 3] === 255,
+      'centre=[' + [centrePx[0], centrePx[1], centrePx[2], centrePx[3]].join(',') + '] bytesCentre=' + [viaBytes[o], viaBytes[o + 1], viaBytes[o + 2], viaBytes[o + 3]].join(','));
+    viaBitmap.close();
+  } catch (e) { check('worker composeBitmap (ImageBitmap transfer)', false, e.message); }
 
   // 6) Heightmap terrain from an Int16 DEM via the shared worker decoder.
   try {

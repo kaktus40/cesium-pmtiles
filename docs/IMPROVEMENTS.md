@@ -16,7 +16,7 @@ Boxes are checked (`- [x]`) as each suggestion is implemented and committed.
 
 | # | Suggestion | Status | Details |
 |---|------------|--------|---------|
-| 2.1 | **Compose in an `OffscreenCanvas` inside the worker** | - [ ] | Transfer an `OffscreenCanvas` to the worker to draw tiles there, avoiding the `Uint8ClampedArray` → `ImageData` → `ImageBitmap` round-trip. |
+| 2.1 | **Compose in an `OffscreenCanvas` inside the worker** | - [x] | Worker draws composed pixels into an `OffscreenCanvas`, transfers `transferToImageBitmap()` result alongside the RGBA bytes (`composeBitmap`); provider returns the bitmap directly and still caches the bytes. Bytes-only fallback for older workers. |
 | 2.2 | **Persistent IndexedDB cache** | - [ ] | Option `idbCache: true` to store metadata and decoded tiles across page reloads (with TTL + ETag invalidation). |
 | 2.3 | **Adaptive quality (bandwidth-aware)** | - [ ] | Dynamically cap `maximumLevel` based on the response time of the first Range requests. Opt-in. |
 | 2.4 | **Non-square tile size support** | - [ ] | Verify `computeTileNativeCoords` / `loadSourceTiles` with `effTileW !== effTileL` and add a test with a non-square COG. |

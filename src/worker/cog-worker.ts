@@ -12,8 +12,9 @@
  *       -> this entry runs `runCogWorkerJob` (core/cog-worker.ts) with a
  *          worker-local `RangeFetcher` (bounded concurrency, retries,
  *          206-only Range reads — same guarantees as the main thread)
- *       -> the response is posted back with its `data` ArrayBuffer in the
- *          transfer list (zero-copy handover to the main thread).
+ *       -> the response is posted back with its `data` ArrayBuffer (plus
+ *          its `bitmap` ImageBitmap for `preferBitmap` rgba jobs, 2.1)
+ *          in the transfer list (zero-copy handover to the main thread).
  *
  * Key design decisions / invariants:
  *   - Thin entry only: all protocol types and decode logic live in
@@ -44,7 +45,10 @@ scope.onmessage = (event: { data: unknown }): void => {
   const request = event.data as CogWorkerDecodeRequest;
   void runCogWorkerJob(request, rangeFetcher)
     .then((response) => {
-      scope.postMessage(response, response.data ? [response.data] : []);
+      const transfer: Transferable[] = [];
+      if (response.data) transfer.push(response.data);
+      if (response.bitmap) transfer.push(response.bitmap);
+      scope.postMessage(response, transfer);
     })
     .catch((err: unknown) => {
       // runCogWorkerJob is designed not to throw; this is a last-resort guard.

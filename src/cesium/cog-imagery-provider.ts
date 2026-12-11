@@ -51,7 +51,7 @@ import {
 import { TiffMetadata } from '../core/cog-types';
 import { NativeCoordsCache } from '../core/native-coords-cache';
 import { PromiseLruCache } from '../core/promise-lru-cache';
-import { CogWorkerDecoderLike } from '../core/cog-worker';
+import { CogComposedTileBitmap, CogWorkerDecoderLike } from '../core/cog-worker';
 import { createCogWorkerDecoderForUrl } from '../core/cog-worker-pool';
 import { RangeFetcher } from '../core/range-fetcher';
 import {
@@ -198,6 +198,17 @@ export class CogImageryProvider {
   private readonly _panTracker = new PanDirectionTracker();
   /** Final RGBA tiles by `${level}/${x}/${y}`; failures self-evict. */
   private readonly _rgbaCache: PromiseLruCache<Uint8ClampedArray<ArrayBuffer>>;
+  /**
+   * In-flight worker bitmap composes by `${level}/${x}/${y}` (2.1):
+   * concurrent cold requests for one tile share a single worker job;
+   * only the creator returns the single-use bitmap directly, sharers
+   * wrap the accompanying bytes instead. Entries live only until the
+   * compose settles (the bytes then move into `_rgbaCache`).
+   */
+  private readonly _pendingBitmapComposes = new Map<
+    string,
+    Promise<CogComposedTileBitmap>
+  >();
   /** Native-coordinate computations by `${level}/${x}/${y}` (skips reprojection on revisits). */
   private readonly _nativeCoordsCache: NativeCoordsCache;
 
@@ -383,6 +394,7 @@ export class CogImageryProvider {
    */
   dispose(): void {
     this._rgbaCache.clear();
+    this._pendingBitmapComposes.clear();
     if (this._ownsWorkerDecoder) {
       this.workerDecoder?.dispose();
     }
@@ -427,19 +439,31 @@ export class CogImageryProvider {
   }
 
   /**
-   * Produce one tile's final RGBA bytes (uncached core of
-   * `requestImage`): reproject the tile's pixels into the COG's native
-   * CRS, stream the overlapping COG overview tiles via Range, and
-   * resample them — in the worker when configured (`rgba` job), else
-   * locally. Metadata must be loaded (`_initialized`) by the caller.
+   * Shared compose inputs for one output tile: per-source specs (URL +
+   * metadata + chosen overview), the interleaved native coordinates of
+   * every output pixel (served from the native-coords cache when warm),
+   * the output size, and the native bounding box the local path uses to
+   * stream overlapping internal tiles. Shared by the bytes path
+   * ({@link loadRgbaTile}) and the worker bitmap fast-path in
+   * `requestImage` (IMPROVEMENTS 2.1) so both compose identical inputs.
+   * Metadata must be loaded (`_initialized`) by the caller.
    *
-   * @returns RGBA bytes, `tileWidth * tileHeight * 4` long.
+   * @param x — tile column index at `level`.
+   * @param y — tile row index at `level`.
+   * @param level — zoom level.
+   * @returns specs, native coordinates, output size, and bbox (native CRS units).
    */
-  private async loadRgbaTile(
+  private prepareCompose(
     x: number,
     y: number,
     level: number,
-  ): Promise<Uint8ClampedArray<ArrayBuffer>> {
+  ): {
+    specs: RasterSourceSpec[];
+    nativeCoords: Float32Array;
+    outputWidth: number;
+    outputHeight: number;
+    bbox: { minX: number; minY: number; maxX: number; maxY: number };
+  } {
     const primary = this._metadata as TiffMetadata;
     const crs = getCogCrs(primary);
     const extent = this.tileExtent(x, y, level);
@@ -505,6 +529,33 @@ export class CogImageryProvider {
               fallbackBounds,
             },
           ];
+
+    return {
+      specs,
+      nativeCoords,
+      outputWidth: tw,
+      outputHeight: th,
+      bbox: { minX, minY, maxX, maxY },
+    };
+  }
+
+  /**
+   * Produce one tile's final RGBA bytes (uncached core of
+   * `requestImage`): reproject the tile's pixels into the COG's native
+   * CRS, stream the overlapping COG overview tiles via Range, and
+   * resample them — in the worker when configured (`rgba` job), else
+   * locally. Metadata must be loaded (`_initialized`) by the caller.
+   *
+   * @returns RGBA bytes, `tileWidth * tileHeight * 4` long.
+   */
+  private async loadRgbaTile(
+    x: number,
+    y: number,
+    level: number,
+  ): Promise<Uint8ClampedArray<ArrayBuffer>> {
+    const { specs, nativeCoords, outputWidth: tw, outputHeight: th, bbox } =
+      this.prepareCompose(x, y, level);
+    const { minX, minY, maxX, maxY } = bbox;
 
     // Phase 3 fast path: worker decodes + resamples, returns final
     // RGBA. Any failure (stale worker script, decode error) falls back
@@ -601,11 +652,35 @@ export class CogImageryProvider {
   }
 
   /**
-   * Request one Cesium imagery tile: serve its final RGBA bytes from
-   * the tile cache when warm (or decode+resample them, possibly in a
-   * worker), wrap a copy in an `ImageBitmap`, and return it. The copy
-   * keeps the cached bytes immutable whatever Cesium does with the
-   * bitmap.
+   * Wrap final RGBA bytes in an `ImageBitmap`. A copy is made first so
+   * the cached bytes stay immutable whatever Cesium does with the bitmap.
+   *
+   * @param rgba — interleaved RGBA bytes, `tileWidth * tileHeight * 4` long.
+   * @returns bitmap of `tileWidth` × `tileHeight` pixels.
+   */
+  private async rgbaToBitmap(rgba: Uint8ClampedArray): Promise<ImageBitmap> {
+    const copy = new Uint8ClampedArray(rgba.length);
+    copy.set(rgba);
+    return createImageBitmap(new ImageData(copy, this.tileWidth, this.tileHeight));
+  }
+
+  /**
+   * Request one Cesium imagery tile.
+   *
+   * Serving order:
+   *   1. Warm RGBA byte cache (`_rgbaCache`) — copy + wrap (unchanged).
+   *   2. Cold tile + worker bitmap fast-path (IMPROVEMENTS 2.1): the
+   *      worker draws the composed pixels into an `OffscreenCanvas`,
+   *      converts it with `transferToImageBitmap()`, and transfers the
+   *      bitmap — returned directly, skipping the byte copy +
+   *      `ImageData` wrap. The accompanying bytes populate the byte
+   *      cache (when the decoder returns them), so revisits keep
+   *      skipping the worker; concurrent cold requests for one tile
+   *      share one compose, and sharers wrap the bytes (a bitmap is
+   *      single-use — Cesium may close it). Any failure falls back to
+   *      step 3 for this tile.
+   *   3. Bytes path via {@link getRgbaTile} (worker `rgba` bytes or
+   *      local compose), copy + wrap.
    */
   async requestImage(
     x: number,
@@ -619,10 +694,65 @@ export class CogImageryProvider {
       console.warn('CogImageryProvider: COG metadata not yet loaded');
       return undefined;
     }
+    // 1. Warm byte cache.
+    const warm = this._rgbaCache.get(`${level}/${x}/${y}`);
+    if (warm) {
+      try {
+        const rgba = await warm;
+        const bitmap = await this.rgbaToBitmap(rgba);
+        this.scheduleNeighborPrefetch(x, y, level);
+        return bitmap;
+      } catch {
+        // Failed entry (pending eviction): fall through to cold paths.
+      }
+    }
+    // 2. Cold tile: worker bitmap fast-path when available. The bitmap
+    // arrives ready to hand to Cesium — no main-thread copy or wrap.
+    // Concurrent callers for the same tile share one in-flight compose
+    // (only its creator returns the bitmap; sharers wrap its bytes).
+    const decoder = this.workerDecoder;
+    if (decoder && this._composeInWorker && typeof decoder.composeBitmap === 'function') {
+      const key = `${level}/${x}/${y}`;
+      let pending = this._pendingBitmapComposes.get(key);
+      const shared = pending !== undefined;
+      if (!pending) {
+        const { specs, nativeCoords, outputWidth, outputHeight } = this.prepareCompose(
+          x,
+          y,
+          level,
+        );
+        pending = decoder.composeBitmap({
+          sources: specs,
+          mode: this.mode,
+          nativeCoords,
+          outputWidth,
+          outputHeight,
+          uint16StretchMax: this.uint16StretchMax,
+        });
+        this._pendingBitmapComposes.set(key, pending);
+      }
+      try {
+        const { bitmap, rgba } = await pending;
+        // Keep the byte-cache contract: revisits wrap cached bytes
+        // instead of composing again (no-op when caching is disabled).
+        if (rgba) this._rgbaCache.set(key, rgba);
+        this.scheduleNeighborPrefetch(x, y, level);
+        if (shared && rgba) return this.rgbaToBitmap(rgba);
+        return bitmap;
+      } catch (err) {
+        console.warn(
+          'CogImageryProvider: worker bitmap compose failed, falling back to RGBA bytes path:',
+          err,
+        );
+      } finally {
+        if (this._pendingBitmapComposes.get(key) === pending) {
+          this._pendingBitmapComposes.delete(key);
+        }
+      }
+    }
+    // 3. Bytes path (cached).
     const rgba = await this.getRgbaTile(x, y, level);
-    const copy = new Uint8ClampedArray(rgba.length);
-    copy.set(rgba);
-    const bitmap = await createImageBitmap(new ImageData(copy, this.tileWidth, this.tileHeight));
+    const bitmap = await this.rgbaToBitmap(rgba);
     this.scheduleNeighborPrefetch(x, y, level);
     return bitmap;
   }

@@ -20,6 +20,16 @@
  *   - Metadata and decoded-sample caches are `WeakMap`s keyed by the
  *     job's `RangeFetcher`, so a long-lived worker fetcher keeps them
  *     for the worker's lifetime while test doubles stay isolated.
+ *   - Bitmap replies (IMPROVEMENTS 2.1): an `rgba` job with
+ *     `preferBitmap` draws the composed pixels into an
+ *     `OffscreenCanvas` (`putImageData`), converts it with
+ *     `transferToImageBitmap()` (a canvas holding a 2d context cannot
+ *     be transferred itself), and returns the bitmap in the response's
+ *     `bitmap` field *alongside* the usual `data` bytes — one compose,
+ *     two zero-copy transfers, so the main thread can display the
+ *     bitmap directly and still cache the bytes. Environments without
+ *     that support (older engines, Node) ignore the hint and reply
+ *     with bytes, exactly as before.
  */
 
 import { decodeCogTileFloat32, decodeCogTileSamples, readCogMetadata } from './cog-decoder';
@@ -162,6 +172,33 @@ export async function runCogWorkerJob(
         outputHeight: request.outputHeight,
         uint16StretchMax: request.uint16StretchMax ?? 65535,
       });
+      // Bitmap fast-path (2.1): hand back a transferred ImageBitmap
+      // alongside the bytes when requested and supported here. A canvas
+      // with a 2d context cannot be transferred, hence
+      // transferToImageBitmap(). putImageData copies the pixels into
+      // the canvas synchronously, so the byte buffer can then be
+      // transferred as `data` as usual (provider byte cache).
+      if (
+        request.preferBitmap &&
+        typeof OffscreenCanvas !== 'undefined' &&
+        typeof OffscreenCanvas.prototype.transferToImageBitmap === 'function'
+      ) {
+        const canvas = new OffscreenCanvas(request.outputWidth, request.outputHeight);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          throw new Error(`COG worker rgba job ${request.id}: OffscreenCanvas 2d context unavailable.`);
+        }
+        ctx.putImageData(new ImageData(rgba, request.outputWidth, request.outputHeight), 0, 0);
+        return {
+          id: request.id,
+          ok: true,
+          kind: request.kind,
+          width: request.outputWidth,
+          height: request.outputHeight,
+          data: toStandaloneArrayBuffer(rgba),
+          bitmap: canvas.transferToImageBitmap(),
+        };
+      }
       return {
         id: request.id,
         ok: true,

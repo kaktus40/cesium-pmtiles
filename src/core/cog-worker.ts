@@ -50,6 +50,21 @@
  *     bytes. The main thread then only wraps them in an `ImageBitmap`.
  *     The interleaved native coordinates cross as a transferred copy
  *     (the caller's array stays intact for reuse/fallback).
+ *   - Bitmap replies (`preferBitmap`, IMPROVEMENTS 2.1): an `rgba` request
+ *     may ask for the composed tile to also come back as a transferred
+ *     `ImageBitmap`, so the main thread can hand it straight to Cesium
+ *     without the `ImageData` wrap and byte copy. The worker draws into
+ *     an `OffscreenCanvas` and calls `transferToImageBitmap()` — a canvas
+ *     that has a rendering context cannot itself be transferred (HTML
+ *     spec), which is why the reply carries an `ImageBitmap`. The reply
+ *     carries the RGBA `data` bytes alongside the bitmap (two
+ *     zero-copy transfers, one compose): the bytes let the imagery
+ *     provider keep populating its final-tile byte cache, so revisits
+ *     still skip the worker entirely. Negotiation is per job: workers
+ *     without that support (older engines, Node test doubles) simply
+ *     reply with bytes as before, and the client's `composeBitmap`
+ *     wraps those locally — so old worker scripts and new clients
+ *     (and vice versa) still interoperate.
  *   - Concurrency across workers is the pool's job (`cog-worker-pool.ts`):
  *     a single worker still serialises CPU-bound decode+compose, so
  *     providers can be given a {@link CogWorkerPool} that spreads jobs
@@ -111,6 +126,25 @@ export interface CogWorkerComposeParams {
 }
 
 /**
+ * Result of a bitmap compose ({@link CogWorkerDecoderLike.composeBitmap}):
+ * the ready-to-display bitmap plus, when available, the composed RGBA
+ * bytes it was drawn from. Providers keep the bytes in their final-tile
+ * cache so a revisit can re-wrap a fresh bitmap without a new worker job;
+ * the bitmap itself is single-use (Cesium may close it).
+ */
+export interface CogComposedTileBitmap {
+  /** Composed tile as an `ImageBitmap` (`outputWidth` × `outputHeight` pixels). */
+  bitmap: ImageBitmap;
+  /**
+   * Composed RGBA bytes (`outputWidth * outputHeight * 4` long) when the
+   * worker sent them alongside the bitmap (the built-in worker does) or
+   * wrapped a bytes-only reply locally; absent only when a custom
+   * worker/decoder replied with a bitmap and no bytes.
+   */
+  rgba?: Uint8ClampedArray<ArrayBuffer>;
+}
+
+/**
  * One decode job sent to the worker: decode the internal COG tile whose
  * top-left pixel sits at (`tileX`, `tileY`) pixels, at `overview` resolution
  * (full resolution when `overview` is undefined).
@@ -152,6 +186,13 @@ export interface CogWorkerDecodeRequest {
   outputHeight?: number;
   /** Stretch ceiling for >8-bit samples (`rgba` jobs only). */
   uint16StretchMax?: number;
+  /**
+   * Request an `ImageBitmap` reply (`rgba` jobs only, IMPROVEMENTS 2.1).
+   * Workers without `OffscreenCanvas.transferToImageBitmap` ignore it
+   * and reply with `data` bytes. Set by `composeBitmap`; `composeRgba`
+   * always requests bytes.
+   */
+  preferBitmap?: boolean;
 }
 
 /**
@@ -181,6 +222,16 @@ export interface CogWorkerDecodeResponse {
   metadata?: TiffMetadata;
   /** Decoded tile bytes, transferable (success only). */
   data?: ArrayBuffer;
+  /**
+   * Composed tile as a transferred `ImageBitmap` (`rgba` jobs with
+   * `preferBitmap` only, success only; produced worker-side via
+   * `OffscreenCanvas.transferToImageBitmap()` — a canvas with a 2d
+   * context cannot be transferred itself). The built-in worker sends
+   * `data` bytes alongside it (one compose, two zero-copy transfers)
+   * so the client can both display the bitmap and cache the bytes;
+   * `data` is absent only for custom workers replying bitmap-only.
+   */
+  bitmap?: ImageBitmap;
   /** Decoder error message (failure only). */
   error?: string;
 }
@@ -249,6 +300,18 @@ export interface CogWorkerDecoderLike {
    * transferable-ready `Uint8ClampedArray` bytes (4 per output pixel).
    */
   composeRgba(params: CogWorkerComposeParams): Promise<Uint8ClampedArray<ArrayBuffer>>;
+  /**
+   * Full RGBA compose like {@link composeRgba}, but the result also
+   * comes back as an `ImageBitmap` the worker produced via
+   * `OffscreenCanvas.transferToImageBitmap()` (IMPROVEMENTS 2.1),
+   * avoiding a main-thread `ImageData` wrap and byte copy for display.
+   * Optional on this interface so custom `CogWorkerDecoderLike` doubles
+   * keep compiling; built-in clients (`CogWorkerDecoder`,
+   * `CogWorkerPool`) implement it. Rejects when neither the worker nor
+   * the local wrap-around can produce a bitmap — callers fall back to
+   * {@link composeRgba}.
+   */
+  composeBitmap?(params: CogWorkerComposeParams): Promise<CogComposedTileBitmap>;
   /** Release the underlying worker(s); the client must not be used afterwards. */
   dispose(): void;
 }
@@ -280,7 +343,7 @@ export class CogWorkerDecoder implements CogWorkerDecoderLike {
     const job = this.pending.get(response.id);
     if (!job) return;
     this.pending.delete(response.id);
-    if (response.ok && (response.data || response.metadata)) {
+    if (response.ok && (response.data || response.metadata || response.bitmap)) {
       job.resolve(response);
     } else {
       job.reject(
@@ -425,6 +488,65 @@ export class CogWorkerDecoder implements CogWorkerDecoderLike {
    * @returns RGBA bytes, `outputWidth * outputHeight * 4` long.
    */
   async composeRgba(params: CogWorkerComposeParams): Promise<Uint8ClampedArray<ArrayBuffer>> {
+    const response = await this.sendCompose(params, false);
+    return new Uint8ClampedArray(response.data as ArrayBuffer);
+  }
+
+  /**
+   * Full RGBA compose like {@link composeRgba}, additionally returning
+   * an `ImageBitmap` (IMPROVEMENTS 2.1): the worker draws the composed
+   * pixels into an `OffscreenCanvas`, converts it with
+   * `transferToImageBitmap()`, and transfers the bitmap — so the main
+   * thread skips the `ImageData` wrap and byte copy for display. The
+   * composed bytes ride along (`rgba`) for callers that cache tiles.
+   *
+   * Negotiation is per job: if the worker cannot produce a bitmap (or
+   * is an older build) it replies with bytes only, which are wrapped
+   * into a local `ImageBitmap` here via `createImageBitmap(ImageData)`
+   * (over a copy, keeping the returned `rgba` pristine for caching).
+   * Rejects when neither path is possible (no `createImageBitmap`) —
+   * callers fall back to {@link composeRgba}.
+   *
+   * @param params — sources, mode, native coordinates and output size.
+   * @returns the bitmap (`outputWidth` × `outputHeight` pixels) and, when
+   *          available, the RGBA bytes it was drawn from.
+   */
+  async composeBitmap(params: CogWorkerComposeParams): Promise<CogComposedTileBitmap> {
+    const response = await this.sendCompose(params, true);
+    if (response.bitmap) {
+      return {
+        bitmap: response.bitmap,
+        ...(response.data
+          ? { rgba: new Uint8ClampedArray(response.data as ArrayBuffer) }
+          : {}),
+      };
+    }
+    // Older/unsupported worker replied with bytes: wrap them locally.
+    if (typeof createImageBitmap !== 'function' || typeof ImageData === 'undefined') {
+      throw new Error(
+        'composeBitmap: worker replied with RGBA bytes but this environment has no createImageBitmap/ImageData to wrap them in; use composeRgba instead.',
+      );
+    }
+    const rgba = new Uint8ClampedArray(response.data as ArrayBuffer);
+    const bitmap = await createImageBitmap(
+      new ImageData(rgba.slice(), params.outputWidth, params.outputHeight),
+    );
+    return { bitmap, rgba };
+  }
+
+  /**
+   * Shared `rgba` job sender behind {@link composeRgba} /
+   * {@link composeBitmap}. Copies + transfers the native coordinates
+   * (caller's array stays intact) and applies send-once metadata.
+   *
+   * @param params — compose inputs (see {@link CogWorkerComposeParams}).
+   * @param preferBitmap — ask the worker for a bitmap reply (2.1).
+   * @returns the raw worker response (`data` bytes and/or `bitmap`).
+   */
+  private async sendCompose(
+    params: CogWorkerComposeParams,
+    preferBitmap: boolean,
+  ): Promise<CogWorkerDecodeResponse> {
     const coordsCopy = params.nativeCoords.slice();
     const coordsBuffer = coordsCopy.buffer as ArrayBuffer;
     const sources: CogWorkerRgbaSource[] = params.sources.map((s) => ({
@@ -433,7 +555,7 @@ export class CogWorkerDecoder implements CogWorkerDecoderLike {
       ...(s.overview ? { overview: s.overview } : {}),
       ...(s.fallbackBounds ? { fallbackBounds: s.fallbackBounds } : {}),
     }));
-    const response = await this.send(
+    return this.send(
       {
         kind: 'rgba',
         url: params.sources[0]?.url ?? '',
@@ -445,10 +567,10 @@ export class CogWorkerDecoder implements CogWorkerDecoderLike {
         outputWidth: params.outputWidth,
         outputHeight: params.outputHeight,
         uint16StretchMax: params.uint16StretchMax,
+        ...(preferBitmap ? { preferBitmap: true } : {}),
       },
       [coordsBuffer],
     );
-    return new Uint8ClampedArray(response.data as ArrayBuffer);
   }
 
   /**
