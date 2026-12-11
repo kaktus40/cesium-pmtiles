@@ -29,8 +29,12 @@
  *     coverage improves; branches remain the loosest floor
  *     (browser-only codec paths in `cog-image-codecs.ts`, provider
  *     edge cases behind real Cesium objects).
- *   - `@vitest/coverage-v8` must match the vitest major (2.x here);
- *     a mismatched provider version fails to load at all.
+ *   - `@vitest/coverage-v8` must match the vitest major (5.x here);
+ *     a mismatched provider version fails to load at all. The vitest
+ *     2→5 upgrade changed branch instrumentation (core measured
+ *     68.2 % branches under v5 vs ~75 % under v2 for identical code),
+ *     so the core branches floor was re-based 70 → 65 at the upgrade;
+ *     every other floor still passes with margin.
  */
 import { defineConfig } from 'vitest/config';
 
@@ -45,7 +49,7 @@ export default defineConfig({
           lines: 80,
           statements: 80,
           functions: 80,
-          branches: 70,
+          branches: 65,
         },
         'src/cesium/**/*.ts': {
           lines: 85,
