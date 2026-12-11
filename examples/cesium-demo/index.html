@@ -179,11 +179,33 @@
     Every dataset in this demo works on plain static hosting (GitHub Pages):
     the browser fetches everything directly — Sentinel-2 from its
     CORS-enabled bucket, the synthetic fixtures from <code>/cog/</code> on
-    this origin, and the Phase 1 PMTiles archives from <code>/data/</code>.
+    this origin, and the Phase 1 PMTiles archives from <code>/data/</code> (local/full
+    deployments only — the default hosted site is the lightweight COG build, and the
+    Phase 1 card below detects the missing 726 MB dataset and says so).
     There is deliberately no proxy anywhere; remote COGs hosted on
     CORS-less buckets (e.g. the public Copernicus/WorldCover buckets) are
     therefore not linked as examples — host a CORS-enabled copy of such
     COGs to view them (User Guide §6).
   </p>
+  <script>
+    // Light Pages deployments omit the 726 MB Paris dataset (see
+    // .github/workflows/pages.yml — opt-in via workflow_dispatch). Probe
+    // for it: when absent, mark the Phase 1 card "local only" instead of
+    // linking to a 404. Local serve-demo and full Pages deploys pass.
+    fetch('data/terrain_1m_z18.pmtiles', { method: 'HEAD' })
+      .then((r) => {
+        if (r.ok) return;
+        const card = document.getElementById('phase1');
+        if (!card) return;
+        card.removeAttribute('href');
+        card.style.opacity = '0.55';
+        card.style.cursor = 'default';
+        const open = card.querySelector('.open');
+        if (open) open.textContent = 'Local demo only — run serve-demo.mjs (not on this deployment)';
+        const url = card.querySelector('.url');
+        if (url) url.textContent = 'examples/pmtiles_demo/ (726 MB)';
+      })
+      .catch(() => {});
+  </script>
 </body>
 </html>
