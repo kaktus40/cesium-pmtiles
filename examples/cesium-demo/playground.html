@@ -1,23 +1,35 @@
 <!DOCTYPE html>
 <!--
-  Playground page (IMPROVEMENTS 3.2) — the "sandbox" host: paste any COG URL
-  (imagery and/or a numeric DEM, or a Sentinel-2-style R/G/B band triplet),
-  optionally enable the Web Worker / neighbour-prefetch knobs, hit Load, and
-  the shared viewer (viewer.html) streams it directly from its origin. There
-  is deliberately NO proxy: the URL you paste must be CORS-readable and serve
-  HTTP Range (206) responses, exactly like the preset pages — so the same
-  playground works unchanged on localhost and on GitHub Pages.
+  Playground page (IMPROVEMENTS 3.2, extended by follow-up item 6) — the
+  "sandbox" host: paste any COG URL (imagery and/or a numeric DEM, or a
+  Sentinel-2-style R/G/B band triplet) OR any PMTiles archive URLs
+  (terrain / imagery / 3D-Tiles buildings, passed to the viewer as
+  ?terrain=&imagery=&buildings=), optionally enable the Web Worker /
+  neighbour-prefetch knobs, hit Load, and the shared viewer (viewer.html)
+  streams it directly from its origin. The two families are mutually
+  exclusive — the viewer treats any ?cog*= parameter as COG mode and
+  then ignores PMTiles archives — so the form rejects a mix explicitly.
+  There is deliberately NO proxy: the URL you paste must be
+  CORS-readable and serve HTTP Range (206) responses, exactly like the
+  preset pages — so the same playground works unchanged on localhost
+  and on GitHub Pages.
 
   The current dataset is mirrored into this page's own query string
-  (?cog=…&cogTerrain=…), so a playground URL is directly shareable/bookmarkable:
-  opening it reloads the same dataset. Relative paths (e.g. cog/test_imagery.cog.tif)
-  resolve against the demo directory, like viewer.html's own parameters.
+  (?cog=…&cogTerrain=… or ?terrain=…&imagery=…&buildings=…), so a
+  playground URL is directly shareable/bookmarkable: opening it reloads
+  the same dataset. Relative paths (e.g. cog/test_imagery.cog.tif,
+  data/terrain_1m_z18.pmtiles) resolve against the demo directory, like
+  viewer.html's own parameters. Successfully loaded datasets are also
+  remembered in localStorage (most recent first, capped): "Recent"
+  chips restore them in one click, and their URLs feed the inputs'
+  datalist suggestions. History is per-browser only — shareable links
+  remain the query string.
 -->
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Playground — load any COG by URL — cesium-pmtiles</title>
+  <title>Playground — load any COG or PMTiles archive by URL — cesium-pmtiles</title>
   <style>
     html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; background: #111; color: #eee; }
     body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
@@ -38,6 +50,18 @@
       width: 90px; background: #0b1220; color: #f8fafc;
       border: 1px solid #334155; border-radius: 6px; padding: 6px 8px; font-size: 13px;
     }
+    .field select {
+      background: #0b1220; color: #f8fafc;
+      border: 1px solid #334155; border-radius: 6px; padding: 6px 8px; font-size: 13px;
+    }
+    .history-chip {
+      color: #cfe3ff; border: 1px solid #3a4a63; padding: 3px 10px; border-radius: 999px;
+      font-size: 12px; background: #16202e; cursor: pointer; font-family: inherit; margin: 0 4px 4px 0;
+      max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle;
+    }
+    .history-chip:hover { background: #1f2f47; }
+    .history-clear { background: none; border: 0; color: #7d8aa0; font-size: 12px; cursor: pointer; font-family: inherit; padding: 2px 4px; }
+    .history-clear:hover { color: #fca5a5; }
     .field .hint { font-size: 11.5px; color: #7d8aa0; flex-basis: 100%; padding-left: 178px; }
     fieldset { border: 1px solid #334155; border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; }
     legend { font-size: 12.5px; color: #9db8dd; padding: 0 4px; }
@@ -60,7 +84,7 @@
 </head>
 <body>
   <header>
-    <h1>Playground — load any COG by URL</h1>
+    <h1>Playground — load any COG or PMTiles archive by URL</h1>
     <div class="page-links">
       <a href="index.html">Demo index</a>
       <a href="paris.html">Phase 1 · Paris PMTiles</a>
@@ -78,32 +102,72 @@
       (single band, EPSG:4326). The loaded dataset is mirrored into this page's URL — copy it to
       share or bookmark a playground session.
     </p>
+    <p class="intro">
+      Or paste <strong>PMTiles archive URLs</strong> (terrain, imagery, 3D-Tiles buildings) in the
+      PMTiles section below — the viewer then runs its Phase 1 mode with your archives
+      (<code>?terrain=…&amp;imagery=…&amp;buildings=…</code>, single <code>.pmtiles</code> or a
+      <code>.shards.json</code> manifest). COG and PMTiles fields cannot be combined in one load.
+      Recently loaded datasets are remembered in this browser (<em>Recent</em> chips + URL suggestions);
+      use the page URL to share a session with someone else.
+    </p>
 
     <form id="sandbox" novalidate>
       <div class="field">
         <label for="cogUrl">Imagery COG URL</label>
-        <input id="cogUrl" type="text" spellcheck="false"
+        <input id="cogUrl" type="text" spellcheck="false" list="cogHistory"
                placeholder="https://…/TCI.tif  or  cog/test_imagery.cog.tif" />
       </div>
       <div class="field">
         <label for="cogTerrainUrl">Terrain (DEM) COG URL <span style="color:#7d8aa0">(optional)</span></label>
-        <input id="cogTerrainUrl" type="text" spellcheck="false"
+        <input id="cogTerrainUrl" type="text" spellcheck="false" list="terrainCogHistory"
                placeholder="https://…/DEM.tif  or  cog/test_terrain.cog.tif" />
       </div>
+
+      <fieldset>
+        <legend>PMTiles archives (alternative to the COG fields above — do not mix the two families)</legend>
+        <div class="field">
+          <label for="pmTerrainUrl">Terrain PMTiles URL <span style="color:#7d8aa0">(optional)</span></label>
+          <input id="pmTerrainUrl" type="text" spellcheck="false" list="archiveHistory"
+                 placeholder="https://…/terrain.pmtiles  or  data/terrain_1m_z18.pmtiles" />
+        </div>
+        <div class="field">
+          <label for="pmImageryUrl">Imagery PMTiles URL <span style="color:#7d8aa0">(optional)</span></label>
+          <input id="pmImageryUrl" type="text" spellcheck="false" list="archiveHistory"
+                 placeholder="https://…/imagery.shards.json  or  data/imagery_15cm_z18.shards.json" />
+        </div>
+        <div class="field">
+          <label for="pmBuildingsUrl">Buildings 3D-Tiles PMTiles URL <span style="color:#7d8aa0">(optional)</span></label>
+          <input id="pmBuildingsUrl" type="text" spellcheck="false" list="archiveHistory"
+                 placeholder="https://…/buildings.shards.json  or  data/buildings_3dtiles.shards.json" />
+        </div>
+        <div class="field">
+          <label for="pmImageryExt">Imagery tile extension</label>
+          <input id="pmImageryExt" type="text" spellcheck="false" value="webp" style="flex:0 1 110px" />
+          <label for="pmImageryScheme" style="min-width:0">Y scheme</label>
+          <select id="pmImageryScheme">
+            <option value="tms" selected>TMS</option>
+            <option value="xyz">XYZ</option>
+          </select>
+          <span class="hint">Viewer defaults are <code>webp</code> + TMS (the bundled Paris archives): change only when your imagery archive stores another tile format or scheme. The host must serve Range + CORS like the COG fields.</span>
+        </div>
+      </fieldset>
+      <datalist id="cogHistory"></datalist>
+      <datalist id="terrainCogHistory"></datalist>
+      <datalist id="archiveHistory"></datalist>
 
       <fieldset>
         <legend>Sentinel-2 style band composition (optional — overrides the single imagery URL when all three are filled)</legend>
         <div class="field">
           <label for="cogRedUrl">Red band COG</label>
-          <input id="cogRedUrl" type="text" spellcheck="false" placeholder="https://…/B04.tif" />
+          <input id="cogRedUrl" type="text" spellcheck="false" list="cogHistory" placeholder="https://…/B04.tif" />
         </div>
         <div class="field">
           <label for="cogGreenUrl">Green band COG</label>
-          <input id="cogGreenUrl" type="text" spellcheck="false" placeholder="https://…/B03.tif" />
+          <input id="cogGreenUrl" type="text" spellcheck="false" list="cogHistory" placeholder="https://…/B03.tif" />
         </div>
         <div class="field">
           <label for="cogBlueUrl">Blue band COG</label>
-          <input id="cogBlueUrl" type="text" spellcheck="false" placeholder="https://…/B02.tif" />
+          <input id="cogBlueUrl" type="text" spellcheck="false" list="cogHistory" placeholder="https://…/B02.tif" />
         </div>
         <div class="field">
           <label for="cogStretch">uint16 stretch ceiling</label>
@@ -124,6 +188,13 @@
         <button class="preset" type="button" data-preset="sentinel-bands">Sentinel-2 bands</button>
         <button class="preset" type="button" data-preset="synthetic">Synthetic pair (local)</button>
         <button class="preset" type="button" data-preset="terrain-only">Terrain only (local)</button>
+        <button class="preset" type="button" data-preset="paris-pmtiles">Paris PMTiles (bundled)</button>
+      </div>
+
+      <div class="field" id="historyField" hidden>
+        <label>Recent</label>
+        <span id="historyChips"></span>
+        <button class="history-clear" id="historyClear" type="button">Clear history</button>
       </div>
 
       <p id="error" role="alert" hidden></p>
@@ -142,18 +213,96 @@
       },
       synthetic: { cog: 'cog/test_imagery.cog.tif', cogTerrain: 'cog/test_terrain.cog.tif' },
       'terrain-only': { cogTerrain: 'cog/test_terrain_int16_demo.cog.tif' },
+      'paris-pmtiles': {
+        terrain: 'data/terrain_1m_z18.pmtiles',
+        imagery: 'data/imagery_15cm_z18.shards.json',
+        buildings: 'data/buildings_3dtiles.shards.json',
+      },
     };
 
     const $ = (id) => document.getElementById(id);
     const cogEl = $('cogUrl'), terrainEl = $('cogTerrainUrl');
     const redEl = $('cogRedUrl'), greenEl = $('cogGreenUrl'), blueEl = $('cogBlueUrl');
     const stretchEl = $('cogStretch'), workerEl = $('workerToggle'), prefetchEl = $('prefetchToggle');
+    const pmTerrainEl = $('pmTerrainUrl'), pmImageryEl = $('pmImageryUrl'), pmBuildingsEl = $('pmBuildingsUrl');
+    const pmExtEl = $('pmImageryExt'), pmSchemeEl = $('pmImageryScheme');
     const errorEl = $('error'), frameEl = $('viewerFrame'), directEl = $('directLink');
+    const historyFieldEl = $('historyField'), historyChipsEl = $('historyChips');
 
     function showError(msg) {
       errorEl.textContent = msg;
       errorEl.hidden = !msg;
     }
+
+    // --- Recent-dataset history (localStorage, per browser only) ---
+    // Entries are the exact viewer parameter sets that loaded
+    // successfully, newest first, de-duplicated by parameter string
+    // and capped — storage failures (private mode, quota, corrupt
+    // JSON) silently degrade to "no history".
+    const HISTORY_KEY = 'cesium-pmtiles-playground-history-v1';
+    const HISTORY_MAX = 8;
+
+    function readHistory() {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? '[]');
+        return Array.isArray(parsed) ? parsed.filter((e) => e && typeof e.qs === 'string' && e.params) : [];
+      } catch {
+        return [];
+      }
+    }
+
+    function basename(url) {
+      try { return new URL(url, location.href).pathname.split('/').filter(Boolean).pop() ?? url; }
+      catch { return url; }
+    }
+
+    function entryLabel(params) {
+      if (params.cogRed) return 'bands · ' + basename(params.cogRed);
+      if (params.cog) return basename(params.cog) + (params.cogTerrain ? ' + terrain' : '');
+      if (params.cogTerrain) return basename(params.cogTerrain) + ' (terrain only)';
+      if (params.buildings) return 'PMTiles · ' + basename(params.buildings);
+      if (params.imagery) return 'PMTiles · ' + basename(params.imagery);
+      if (params.terrain) return 'PMTiles · ' + basename(params.terrain) + ' (terrain only)';
+      return 'dataset';
+    }
+
+    function recordHistory(params) {
+      const qs = new URLSearchParams(params).toString();
+      const entry = { qs, params, label: entryLabel(params), ts: Date.now() };
+      const entries = [entry, ...readHistory().filter((e) => e.qs !== qs)].slice(0, HISTORY_MAX);
+      try { localStorage.setItem(HISTORY_KEY, JSON.stringify(entries)); } catch { /* history is best-effort */ }
+      renderHistory(entries);
+    }
+
+    function fillDatalist(id, values) {
+      const el = $(id);
+      el.replaceChildren(...[...new Set(values.filter(Boolean))].map((value) => {
+        const option = document.createElement('option');
+        option.value = value;
+        return option;
+      }));
+    }
+
+    function renderHistory(entries = readHistory()) {
+      historyFieldEl.hidden = entries.length === 0;
+      historyChipsEl.replaceChildren(...entries.map((entry) => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'history-chip';
+        chip.textContent = entry.label;
+        chip.title = `viewer.html?${entry.qs}`;
+        chip.addEventListener('click', () => { applyParams(entry.params); load(); });
+        return chip;
+      }));
+      fillDatalist('cogHistory', entries.flatMap((e) => [e.params.cog, e.params.cogRed, e.params.cogGreen, e.params.cogBlue]));
+      fillDatalist('terrainCogHistory', entries.map((e) => e.params.cogTerrain));
+      fillDatalist('archiveHistory', entries.flatMap((e) => [e.params.terrain, e.params.imagery, e.params.buildings]));
+    }
+
+    $('historyClear').addEventListener('click', () => {
+      try { localStorage.removeItem(HISTORY_KEY); } catch { /* best-effort */ }
+      renderHistory([]);
+    });
 
     /** Collect the viewer parameters from the form (bands win over single imagery). */
     function collectParams() {
@@ -166,19 +315,37 @@
       if (bands.length > 0 && bands.length < 3) {
         return { error: 'Band composition needs all three bands (red, green and blue) — fill all three or clear them.' };
       }
+      const pmTerrain = pmTerrainEl.value.trim();
+      const pmImagery = pmImageryEl.value.trim();
+      const pmBuildings = pmBuildingsEl.value.trim();
+      const hasPmTiles = Boolean(pmTerrain || pmImagery || pmBuildings);
+      const hasCog = Boolean(cog || cogTerrain || bands.length === 3);
+      // The viewer switches to COG mode on any ?cog*= parameter and then
+      // ignores PMTiles archives entirely, so a mix would silently load
+      // the wrong dataset — reject it instead and say why.
+      if (hasPmTiles && hasCog) {
+        return { error: 'COG and PMTiles fields cannot be combined in one load: the viewer treats any COG parameter as COG mode and ignores PMTiles archives. Clear one family, then Load.' };
+      }
       const params = {};
-      if (bands.length === 3) {
+      if (hasPmTiles) {
+        if (pmTerrain) params.terrain = pmTerrain;
+        if (pmImagery) params.imagery = pmImagery;
+        if (pmBuildings) params.buildings = pmBuildings;
+        const ext = pmExtEl.value.trim();
+        if (ext && ext !== 'webp') params.imageryExt = ext;
+        if (pmSchemeEl.value && pmSchemeEl.value !== 'tms') params.imageryScheme = pmSchemeEl.value;
+      } else if (bands.length === 3) {
         params.cogRed = cogRed; params.cogGreen = cogGreen; params.cogBlue = cogBlue;
         const stretch = stretchEl.value.trim();
         if (stretch) params.cogStretch = stretch;
       } else if (cog) {
         params.cog = cog;
       }
-      if (cogTerrain) params.cogTerrain = cogTerrain;
+      if (!hasPmTiles && cogTerrain) params.cogTerrain = cogTerrain;
       if (workerEl.checked) params.worker = '1';
       if (prefetchEl.checked) params.prefetch = '1';
-      if (!params.cog && !params.cogRed && !params.cogTerrain) {
-        return { error: 'Nothing to load: paste an imagery COG URL, fill the three band URLs, or give a terrain COG URL.' };
+      if (!hasPmTiles && !params.cog && !params.cogRed && !params.cogTerrain) {
+        return { error: 'Nothing to load: paste an imagery COG URL, fill the three band URLs, give a terrain COG URL, or fill at least one PMTiles archive URL below.' };
       }
       return { params };
     }
@@ -194,18 +361,31 @@
       if (frameEl.getAttribute('src') !== viewerUrl) frameEl.src = viewerUrl;
       // Mirror the dataset into this page's URL so the session is shareable.
       history.replaceState(null, '', `playground.html?${qs}`);
+      recordHistory(params);
       return true;
+    }
+
+    /** Set every form field from a parameter set (preset or history entry). */
+    function applyParams(params) {
+      cogEl.value = params.cog ?? '';
+      terrainEl.value = params.cogTerrain ?? '';
+      redEl.value = params.cogRed ?? '';
+      greenEl.value = params.cogGreen ?? '';
+      blueEl.value = params.cogBlue ?? '';
+      pmTerrainEl.value = params.terrain ?? '';
+      pmImageryEl.value = params.imagery ?? '';
+      pmBuildingsEl.value = params.buildings ?? '';
+      pmExtEl.value = params.imageryExt ?? 'webp';
+      pmSchemeEl.value = params.imageryScheme ?? 'tms';
+      if (params.cogStretch) stretchEl.value = params.cogStretch;
+      workerEl.checked = params.worker === '1' || params.worker === true;
+      prefetchEl.checked = params.prefetch === '1' || params.prefetch === true;
     }
 
     function applyPreset(name) {
       const preset = PRESETS[name];
       if (!preset) return;
-      cogEl.value = preset.cog ?? '';
-      terrainEl.value = preset.cogTerrain ?? '';
-      redEl.value = preset.cogRed ?? '';
-      greenEl.value = preset.cogGreen ?? '';
-      blueEl.value = preset.cogBlue ?? '';
-      if (preset.cogStretch) stretchEl.value = preset.cogStretch;
+      applyParams(preset);
       load();
     }
 
@@ -217,18 +397,14 @@
       load();
     });
 
+    renderHistory();
+
     // Prefill (and auto-load) from this page's own query string, so a shared
     // playground link reopens the same dataset.
-    const initial = new URLSearchParams(location.search);
-    cogEl.value = initial.get('cog') ?? '';
-    terrainEl.value = initial.get('cogTerrain') ?? '';
-    redEl.value = initial.get('cogRed') ?? '';
-    greenEl.value = initial.get('cogGreen') ?? '';
-    blueEl.value = initial.get('cogBlue') ?? '';
-    if (initial.get('cogStretch')) stretchEl.value = initial.get('cogStretch');
-    workerEl.checked = initial.get('worker') === '1';
-    prefetchEl.checked = initial.get('prefetch') === '1';
-    if (initial.has('cog') || initial.has('cogTerrain') || initial.has('cogRed')) {
+    const initial = Object.fromEntries(new URLSearchParams(location.search));
+    applyParams(initial);
+    if (initial.cog || initial.cogTerrain || initial.cogRed
+        || initial.terrain || initial.imagery || initial.buildings) {
       load();
     } else {
       frameEl.src = 'about:blank';
