@@ -104,6 +104,7 @@ The demo includes runtime controls to compare **draped ortho** vs **solid color*
 
 | Control | Effect |
 | :--- | :--- |
+| **Dataset selector** | Switches the buildings dataset (reloads the viewer with `?buildings=<manifest>`): `buildings_3dtiles` (solid, 8 shards, z16–z18, the default), `buildings_3dtiles_fine_z18` (solid, finer tiles down to z18, 8 shards), or `buildings_3dtiles_drape` (ortho-textured GLBs on the fine z18 structure, 30 shards). On GitHub Pages all three stream from the public R2 bucket; locally `serve-demo.mjs` serves the same files under `/data/`. |
 | **Mode: Runtime Drape** | Drapes the 15 cm ortho over 3D tiles using a `UrlTemplateImageryProvider` + `CustomShader`. May consume many GPU texture units on large tiles. |
 | **Mode: Solid Color** | Displays buildings with a static height-based color and `COLOR_0` compensation; no ortho textures are bound. |
 | **Drapage: ON / OFF** | Toggles runtime ortho draping at the shader level (alpha 0 = no texture binding). |

@@ -17,7 +17,7 @@ Zero-backend TypeScript client for accessing single-file (`.pmtiles`) or sharded
 Streamed directly from static files over HTTP `Range` (`206`):
 - **3D Terrain** (`terrain_1m_z18.pmtiles`, `quantized-mesh-1.0`)
 - **Aerial Imagery** (`imagery_15cm_z18.shards.json`, WebP shards)
-- **3D Tiles 1.1 Buildings** (`buildings_3dtiles.shards.json`, 8 `.glb` shards + subtilesets, z16–z18)
+- **3D Tiles 1.1 Buildings** — three switchable variants of the Paris dataset, all down to z18: `buildings_3dtiles.shards.json` (solid, 8 shards, z16–z18, default), `buildings_3dtiles_fine_z18.shards.json` (fine solid tiles, 8 shards) and `buildings_3dtiles_drape.shards.json` (ortho-textured draped GLBs, 30 shards)
 
 All layers are generated at **zoom level 18** for consistent ortho draping on buildings.
 

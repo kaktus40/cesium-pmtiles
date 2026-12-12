@@ -20,7 +20,7 @@
  * idempotent: objects are overwritten with the same keys.
  *
  * Usage:
- *   node scripts/publish-r2-data.mjs [--dry-run] [--with-real-cogs]
+ *   node scripts/publish-r2-data.mjs [--dry-run] [--with-real-cogs] [--concurrency=N] [--skip-existing]
  *
  * `--with-real-cogs` also uploads the local-only Copernicus DEM / ESA
  * WorldCover COGs from `examples/COG/` (gitignored downloads, ~143 MB)
@@ -39,6 +39,12 @@ const repoRoot = resolve(import.meta.dirname, '..');
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
 const withRealCogs = args.includes('--with-real-cogs');
+const skipExisting = args.includes('--skip-existing');
+const concurrencyArg = args.find((a) => a.startsWith('--concurrency='));
+const parsedConcurrency = concurrencyArg ? Number(concurrencyArg.slice('--concurrency='.length)) : 8;
+const CONCURRENCY = Number.isInteger(parsedConcurrency) && parsedConcurrency >= 1
+  ? Math.min(parsedConcurrency, 32)
+  : 8;
 
 /** Parse the gitignored repo-root `.env` (KEY=value lines, no expansion). */
 function readDotEnv(path) {
@@ -73,13 +79,20 @@ const REAL_COGS = [
   'ESA_WorldCover_10m_2021_v200_N45E006_Map.tif',
 ];
 
-/** Recursively list files under `dir` as { local, key } pairs. */
-function collectTree(dir, keyPrefix, out) {
+/**
+ * Recursively list files under `dir` as { local, key } pairs, preserving
+ * the full relative path (`data/<meta_dir>/sub/<file>.json`). The base
+ * directory must stay anchored at the tree root across recursion —
+ * relativizing against each subdirectory would flatten keys to bare
+ * filenames, colliding across variants (observed: every variant's
+ * meta/tileset.json collapsed onto data/tileset.json).
+ */
+function collectTree(dir, keyPrefix, out, baseDir = dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const local = join(dir, entry.name);
-    if (entry.isDirectory()) collectTree(local, keyPrefix, out);
+    if (entry.isDirectory()) collectTree(local, keyPrefix, out, baseDir);
     else if (entry.isFile()) {
-      const rel = relative(dir, local).split(sep).join('/');
+      const rel = relative(baseDir, local).split(sep).join('/');
       out.push({ local, key: `${keyPrefix}/${rel}` });
     }
   }
@@ -101,16 +114,28 @@ function buildPlan() {
       if (existsSync(local)) plan.push({ local, key: `cog/${name}` });
     }
   }
-  return plan.filter((item) => {
+  const existing = plan.filter((item) => {
     if (!existsSync(item.local)) {
       console.warn(`SKIP (missing) ${relative(repoRoot, item.local)}`);
       return false;
     }
     return true;
   });
+  // Guard against key collisions (e.g. flattened meta paths): two local
+  // files mapping to one bucket key would silently overwrite each other.
+  const byKey = new Map();
+  for (const item of existing) {
+    const prev = byKey.get(item.key);
+    if (prev && prev.local !== item.local) {
+      console.warn(`KEY COLLISION ${item.key}: ${relative(repoRoot, prev.local)} vs ${relative(repoRoot, item.local)}`);
+    } else {
+      byKey.set(item.key, item);
+    }
+  }
+  return [...byKey.values()];
 }
 
-const plan = buildPlan();
+let plan = buildPlan();
 const totalBytes = plan.reduce((sum, item) => sum + statSync(item.local).size, 0);
 console.log(
   `Bucket: ${bucket} | ${plan.length} objects | ${(totalBytes / 1024 / 1024).toFixed(1)} MB` +
@@ -120,7 +145,42 @@ console.log(
 const childEnv = { ...process.env };
 if (env.CLOUDFLARE_API_TOKEN) childEnv.CLOUDFLARE_API_TOKEN = env.CLOUDFLARE_API_TOKEN;
 
-/** Upload one object with Wrangler; resolves to its exit status. */
+const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+
+// `--skip-existing`: fast re-run after a partial failure. HEADs every
+// planned key on the public URL and drops those whose remote
+// Content-Length already equals the local size. Size equality is not a
+// content hash — use it only to resume an interrupted publication of an
+// unchanged local dataset, never with regenerated same-size files.
+if (!dryRun && skipExisting && publicBase) {
+  const startedAt = Date.now();
+  const remaining = [];
+  let cursor = 0;
+  let skipped = 0;
+  const headWorkers = Array.from({ length: 16 }, async () => {
+    while (cursor < plan.length) {
+      const item = plan[cursor++];
+      let remoteSize = null;
+      try {
+        const res = await fetch(`${publicBase}/${item.key}`, { method: 'HEAD' });
+        if (res.status === 200) {
+          const len = res.headers.get('content-length');
+          remoteSize = len ? Number(len) : null;
+        }
+      } catch { /* network error: treat as missing and (re)upload */ }
+      if (remoteSize !== null && remoteSize === statSync(item.local).size) skipped++;
+      else remaining.push(item);
+    }
+  });
+  await Promise.all(headWorkers);
+  console.log(
+    `skip-existing: ${skipped} object(s) already present with identical size, ` +
+    `${remaining.length} to upload (${((Date.now() - startedAt) / 1000).toFixed(1)}s of HEADs)`,
+  );
+  plan = remaining;
+}
+
+/** Upload one object with Wrangler; resolves to { code, rateLimited }. */
 function putObject(item) {
   return new Promise((resolvePromise) => {
     const child = spawn(
@@ -130,10 +190,13 @@ function putObject(item) {
     );
     let stderr = '';
     child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
-    child.on('error', () => resolvePromise(1));
+    child.on('error', () => resolvePromise({ code: 1, rateLimited: false }));
     child.on('close', (code) => {
       if (code !== 0) console.error(stderr.trim().split('\n').slice(-3).join('\n'));
-      resolvePromise(code ?? 1);
+      resolvePromise({
+        code: code ?? 1,
+        rateLimited: /429|Too Many Requests/.test(stderr),
+      });
     });
   });
 }
@@ -149,33 +212,42 @@ if (dryRun) {
   // Wrangler is one process per object (no bulk sync); run a small pool
   // so the ~500 mostly-tiny subtileset files do not take forever, while
   // the few 70 MB archives still upload within bandwidth limits.
-  const CONCURRENCY = 8;
+  // Raise with --concurrency=N (max 32) when re-publishing datasets with
+  // thousands of small static-metadata JSON files.
   const queue = [...plan.entries()];
   const workers = Array.from({ length: CONCURRENCY }, async () => {
     while (queue.length > 0) {
       const [index, item] = queue.shift();
-      const status = await putObject(item);
+      const { code } = await putObject(item);
       done++;
-      if (status !== 0) {
+      if (code !== 0) {
         failures++;
         failureItems.push(item);
-        console.error(`FAIL [${index + 1}/${plan.length}] ${item.key} (wrangler exit ${status})`);
+        console.error(`FAIL [${index + 1}/${plan.length}] ${item.key} (wrangler exit ${code})`);
       } else if (done % 25 === 0 || done === plan.length) {
         console.log(`OK progress ${done}/${plan.length} (${item.key})`);
       }
     }
   });
   await Promise.all(workers);
-  // Wrangler processes share a local Miniflare SQLite state: under the
-  // parallel pool some invocations fail instantly with SQLITE_BUSY.
-  // Those are not upload errors — retry failures strictly sequentially.
+  // Sequential retry phase for pool failures: local-state contention
+  // (SQLITE_BUSY) and API rate limiting (HTTP 429 at high concurrency)
+  // are transient — retry strictly one at a time, with exponential
+  // backoff (2s, 4s, 8s, … capped at 60s) after a 429.
   for (const item of failureItems) {
-    let status = 1;
-    for (let attempt = 1; attempt <= 2 && status !== 0; attempt++) {
-      console.log(`RETRY ${item.key} (attempt ${attempt})`);
-      status = await putObject(item);
+    let code = 1;
+    let rateLimited = false;
+    for (let attempt = 1; attempt <= 6 && code !== 0; attempt++) {
+      if (attempt > 1) {
+        const waitMs = rateLimited ? Math.min(2000 * 2 ** (attempt - 1), 60_000) : 2000;
+        console.log(`RETRY ${item.key} (attempt ${attempt}, waiting ${waitMs}ms${rateLimited ? ', 429 backoff' : ''})`);
+        await sleep(waitMs);
+      }
+      const result = await putObject(item);
+      code = result.code;
+      rateLimited = result.rateLimited;
     }
-    if (status === 0) {
+    if (code === 0) {
       failures--;
       console.log(`OK (retry) ${item.key}`);
     }

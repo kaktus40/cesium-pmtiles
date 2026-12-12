@@ -69,7 +69,11 @@
       <p>
         <strong>Buildings variants need no tab.</strong> Inside the viewer below, use
         <em>Buildings ON/OFF</em>, appearance <em>Runtime Drape</em> / <em>Solid Color</em>,
-        drape alpha and drape level — all live, no reload. The old gallery's three
+        drape alpha and drape level — all live, no reload. The <em>Dataset</em> selector
+        switches between the three buildings datasets streamed from the bucket
+        (solid z16–z18, fine solid tiles down to z18, and ortho-textured draped
+        buildings on the fine z18 structure); that one reloads the viewer with the
+        matching <code>?buildings=</code> manifest. The old gallery's three
         buildings links only preset those same in-viewer controls (with “off” also
         skipping the tileset load); <code>?buildingsMode=</code> still works on direct
         viewer links. Switching Mode A ↔ B reloads the embedded viewer because Service

@@ -157,6 +157,14 @@
       </div>
       <div id="controls" hidden>
         <button id="buildingsToggle" type="button" aria-pressed="true">Buildings: ON</button>
+        <label for="buildingsDataset">
+          Dataset
+          <select id="buildingsDataset">
+            <option value="buildings_3dtiles.shards.json">Solid (z16–z18)</option>
+            <option value="buildings_3dtiles_fine_z18.shards.json">Fine z18 (solid)</option>
+            <option value="buildings_3dtiles_drape.shards.json">Draped textured (fine z18)</option>
+          </select>
+        </label>
         <label for="buildingsMode">
           Mode
           <select id="buildingsMode">
@@ -216,8 +224,12 @@
       // Pages the heavy archives live in the public R2 bucket (see
       // scripts/publish-r2-data.mjs) — Pages ships only this shell — while
       // locally serve-demo.mjs serves the repo copies at /data/.
-      // A single buildings variant is included: buildings_3dtiles
-      // (8 shards, z16-z18, 472 root children — drapage stable).
+      // Three buildings variants are included and switchable in-page via
+      // the Dataset selector below (reloads with ?buildings=<manifest>):
+      // buildings_3dtiles (solid, 8 shards, z16-z18), buildings_3dtiles_fine_z18
+      // (finer solid tiles down to z18, 8 shards) and buildings_3dtiles_drape
+      // (ortho-textured GLBs on the fine z18 structure, 30 shards). The
+      // default stays the solid dataset (stable runtime draping).
       const DATA_BASE = location.hostname.endsWith('github.io')
         ? 'https://pub-0b615742871545cc87052e2450dd9f44.r2.dev/data'
         : './data';
@@ -956,6 +968,7 @@
         const modeLabel = useServiceWorker ? 'Mode A: Service Worker' : 'Mode B: Direct Providers';
         const controlsEl = document.getElementById('controls');
         const buildingsToggleBtn = document.getElementById('buildingsToggle');
+        const buildingsDatasetSelect = document.getElementById('buildingsDataset');
         const modeSelect = document.getElementById('buildingsMode');
         const alphaControlEl = document.getElementById('drapeAlphaControl');
         const alphaInput = document.getElementById('drapeAlpha');
@@ -1073,6 +1086,9 @@
           buildingsToggleBtn.setAttribute('aria-pressed', String(buildingsEnabled));
           buildingsToggleBtn.textContent = `Buildings: ${buildingsEnabled ? 'ON' : 'OFF'}`;
           modeSelect.disabled = !buildingsEnabled || !tileset;
+          if (buildingsDatasetSelect) {
+            buildingsDatasetSelect.disabled = !buildingsEnabled || !tileset;
+          }
           alphaControlEl.hidden = !buildingsEnabled || !tileset || mode !== 'drape';
 
           if (!tileset) {
@@ -1089,6 +1105,28 @@
           buildingsEnabled = !buildingsEnabled;
           applyBuildingsMode(modeSelect.value);
         });
+
+        // Buildings dataset variants (solid z16-z18 / fine z18 / draped
+        // textured): a different tileset, so switching reloads the viewer
+        // with ?buildings=<manifest> built from the same DATA_BASE as the
+        // preset (R2 bucket on github.io, same-origin ./data locally).
+        // The selector reflects the manifest actually in use; a fully
+        // custom ?buildings= URL that matches no bundled variant leaves
+        // the selector disabled at the default entry.
+        if (buildingsDatasetSelect) {
+          const current = [...buildingsDatasetSelect.options]
+            .find((option) => buildingsUrl.endsWith(`/${option.value}`));
+          if (current) {
+            buildingsDatasetSelect.value = current.value;
+          } else {
+            buildingsDatasetSelect.disabled = true;
+          }
+          buildingsDatasetSelect.addEventListener('change', () => {
+            const url = new URL(window.location.href);
+            url.searchParams.set('buildings', `${DATA_BASE}/${buildingsDatasetSelect.value}`);
+            window.location.href = url.toString();
+          });
+        }
 
         modeSelect.addEventListener('change', () => {
           applyBuildingsMode(modeSelect.value);

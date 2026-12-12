@@ -12,6 +12,17 @@ Trusted Publishing with `--provenance`). Note that npm only ever carried
 
 ## [Unreleased]
 
+### Changed
+
+- Demo buildings datasets refreshed and published to the R2 bucket:
+  `buildings_3dtiles` regenerated, plus two new variants —
+  `buildings_3dtiles_fine_z18` (fine solid tiles down to z18) and
+  `buildings_3dtiles_drape` (ortho-textured draped GLBs, 30 shards).
+  The viewer gains a **Dataset** selector switching between the three
+  variants (reload via `?buildings=` manifest, same R2/relative base as
+  the preset). `scripts/publish-r2-data.mjs` gained `--concurrency=N`
+  for large re-publications; the full bucket now holds ~3.4 GB.
+
 ### Added
 
 - **Runtime capability probes** — `isZstdSupported()` and
