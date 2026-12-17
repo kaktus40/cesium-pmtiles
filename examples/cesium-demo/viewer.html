@@ -99,9 +99,24 @@
         font-size: 12px;
         cursor: pointer;
       }
-      #drapeToggle[aria-pressed='true'] {
+      #drapeToggle[aria-pressed='true'],
+      #dronesToggle[aria-pressed='true'] {
         background: #0284c7;
         border-color: #38bdf8;
+      }
+      #dronesToggle,
+      #dronesRegen {
+        background: #1e293b;
+        color: #f8fafc;
+        border: 1px solid #475569;
+        border-radius: 4px;
+        padding: 4px 10px;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      #droneCountControl[hidden],
+      #dronesRegen[hidden] {
+        display: none;
       }
       #stats {
         background: rgba(15, 23, 42, 0.85);
@@ -184,6 +199,16 @@
           </select>
         </label>
         <button id="drapeToggle" type="button" aria-pressed="true">Draping: ON</button>
+        <button id="dronesToggle" type="button" aria-pressed="false">Drones: OFF</button>
+        <label id="droneCountControl" for="droneCount" hidden>
+          Count
+          <select id="droneCount">
+            <option value="3">3</option>
+            <option value="6" selected>6</option>
+            <option value="12">12</option>
+          </select>
+        </label>
+        <button id="dronesRegen" type="button" hidden>New paths</button>
       </div>
       <div id="stats" hidden>
         <div class="stat"><span>HTTP requests:</span> <span id="statReq">0</span></div>
@@ -1215,6 +1240,175 @@
           applyBuildingsMode(modeSelect.value);
         }
         await frame3DView(viewer, tileset, layerJson, cogMode);
+
+        // Random drone trajectories over the active Paris 3D scene.
+        const dronesToggleBtn = document.getElementById('dronesToggle');
+        const droneCountControl = document.getElementById('droneCountControl');
+        const droneCountSelect = document.getElementById('droneCount');
+        const dronesRegenBtn = document.getElementById('dronesRegen');
+        const droneEntities = [];
+        const DRONE_PALETTE = [
+          '#38bdf8',
+          '#fbbf24',
+          '#34d399',
+          '#f472b6',
+          '#a78bfa',
+          '#fb7185',
+          '#22d3ee',
+          '#facc15',
+        ];
+
+        function resolveDroneFlightCenter() {
+          if (tileset?.boundingSphere && tileset.boundingSphere.radius < 100_000) {
+            const carto = Cesium.Cartographic.fromCartesian(tileset.boundingSphere.center);
+            if (carto) {
+              return {
+                lon: Cesium.Math.toDegrees(carto.longitude),
+                lat: Cesium.Math.toDegrees(carto.latitude),
+              };
+            }
+          }
+          const b = layerJson?.bounds;
+          if (Array.isArray(b) && b.length === 4) {
+            return { lon: (b[0] + b[2]) / 2, lat: (b[1] + b[3]) / 2 };
+          }
+          return { lon: 2.3425, lat: 48.8608 };
+        }
+
+        function clearDrones() {
+          if (viewer.trackedEntity && droneEntities.includes(viewer.trackedEntity)) {
+            viewer.trackedEntity = undefined;
+          }
+          for (const entity of droneEntities) {
+            viewer.entities.remove(entity);
+          }
+          droneEntities.length = 0;
+          viewer.clock.shouldAnimate = false;
+        }
+
+        function spawnRandomDrones(count) {
+          clearDrones();
+          const { lon: centerLon, lat: centerLat } = resolveDroneFlightCenter();
+          const cycleSeconds = 90;
+          const waypointCount = 8;
+          const start = Cesium.JulianDate.now();
+          const stop = Cesium.JulianDate.addSeconds(start, cycleSeconds, new Cesium.JulianDate());
+
+          viewer.clock.startTime = start.clone();
+          viewer.clock.stopTime = stop.clone();
+          viewer.clock.currentTime = start.clone();
+          viewer.clock.clockRange = Cesium.ClockRange.LOOP_STOP;
+          viewer.clock.multiplier = 1;
+          viewer.clock.shouldAnimate = true;
+
+          const lonSpan = 0.022;
+          const latSpan = 0.013;
+
+          for (let i = 0; i < count; i++) {
+            const color = Cesium.Color.fromCssColorString(DRONE_PALETTE[i % DRONE_PALETTE.length]);
+            const position = new Cesium.SampledPositionProperty();
+            position.setInterpolationOptions({
+              interpolationDegree: 2,
+              interpolationAlgorithm: Cesium.HermitePolynomialApproximation,
+            });
+
+            const waypoints = [];
+            for (let w = 0; w < waypointCount; w++) {
+              const lon = centerLon + (Math.random() * 2 - 1) * lonSpan;
+              const lat = centerLat + (Math.random() * 2 - 1) * latSpan;
+              const alt = 135 + Math.random() * 175;
+              waypoints.push(Cesium.Cartesian3.fromDegrees(lon, lat, alt));
+            }
+            waypoints.push(waypoints[0]);
+
+            for (let w = 0; w <= waypointCount; w++) {
+              const t = Cesium.JulianDate.addSeconds(
+                start,
+                (w / waypointCount) * cycleSeconds,
+                new Cesium.JulianDate(),
+              );
+              position.addSample(t, waypoints[w]);
+            }
+
+            const entity = viewer.entities.add({
+              id: `drone-${i + 1}`,
+              name: `Drone ${i + 1}`,
+              availability: new Cesium.TimeIntervalCollection([
+                new Cesium.TimeInterval({ start, stop }),
+              ]),
+              position,
+              orientation: new Cesium.VelocityOrientationProperty(position),
+              ellipsoid: {
+                radii: new Cesium.Cartesian3(7.0, 4.5, 1.8),
+                material: color.withAlpha(0.95),
+                outline: true,
+                outlineColor: Cesium.Color.BLACK.withAlpha(0.6),
+              },
+              point: {
+                pixelSize: 6,
+                color,
+                outlineColor: Cesium.Color.BLACK,
+                outlineWidth: 1,
+              },
+              label: {
+                text: `DRONE-${i + 1}`,
+                font: '600 11px system-ui, sans-serif',
+                fillColor: Cesium.Color.WHITE,
+                outlineColor: Cesium.Color.BLACK,
+                outlineWidth: 2,
+                style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+                pixelOffset: new Cesium.Cartesian2(0, -16),
+                distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 5500),
+              },
+              path: {
+                resolution: 1,
+                material: new Cesium.PolylineGlowMaterialProperty({
+                  glowPower: 0.25,
+                  color: color.withAlpha(0.85),
+                }),
+                width: 2.5,
+                leadTime: 0,
+                trailTime: 22,
+              },
+            });
+            droneEntities.push(entity);
+          }
+        }
+
+        function setDronesEnabled(enabled) {
+          dronesToggleBtn.setAttribute('aria-pressed', String(enabled));
+          dronesToggleBtn.textContent = `Drones: ${enabled ? 'ON' : 'OFF'}`;
+          droneCountControl.hidden = !enabled;
+          dronesRegenBtn.hidden = !enabled;
+          if (enabled) {
+            spawnRandomDrones(Number(droneCountSelect.value) || 6);
+          } else {
+            clearDrones();
+          }
+        }
+
+        dronesToggleBtn.addEventListener('click', () => {
+          setDronesEnabled(dronesToggleBtn.getAttribute('aria-pressed') !== 'true');
+        });
+        droneCountSelect.addEventListener('change', () => {
+          if (dronesToggleBtn.getAttribute('aria-pressed') === 'true') {
+            spawnRandomDrones(Number(droneCountSelect.value) || 6);
+          }
+        });
+        dronesRegenBtn.addEventListener('click', () => {
+          if (dronesToggleBtn.getAttribute('aria-pressed') === 'true') {
+            spawnRandomDrones(Number(droneCountSelect.value) || 6);
+          }
+        });
+
+        const dronesParam = params.get('drones');
+        if (dronesParam && dronesParam !== 'off' && dronesParam !== '0') {
+          const parsedCount = Number(dronesParam);
+          if ([3, 6, 12].includes(parsedCount)) {
+            droneCountSelect.value = String(parsedCount);
+          }
+          setDronesEnabled(true);
+        }
       }
 
       main().catch((err) => {
