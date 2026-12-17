@@ -105,7 +105,8 @@
         border-color: #38bdf8;
       }
       #dronesToggle,
-      #dronesRegen {
+      #dronesRegen,
+      #droneResetCam {
         background: #1e293b;
         color: #f8fafc;
         border: 1px solid #475569;
@@ -115,7 +116,9 @@
         cursor: pointer;
       }
       #droneCountControl[hidden],
-      #dronesRegen[hidden] {
+      #droneFollowControl[hidden],
+      #dronesRegen[hidden],
+      #droneResetCam[hidden] {
         display: none;
       }
       #stats {
@@ -209,6 +212,13 @@
           </select>
         </label>
         <button id="dronesRegen" type="button" hidden>New paths</button>
+        <label id="droneFollowControl" for="droneFollow" hidden>
+          Follow
+          <select id="droneFollow">
+            <option value="">Free camera</option>
+          </select>
+        </label>
+        <button id="droneResetCam" type="button" hidden>Reset camera</button>
       </div>
       <div id="stats" hidden>
         <div class="stat"><span>HTTP requests:</span> <span id="statReq">0</span></div>
@@ -1246,6 +1256,9 @@
         const droneCountControl = document.getElementById('droneCountControl');
         const droneCountSelect = document.getElementById('droneCount');
         const dronesRegenBtn = document.getElementById('dronesRegen');
+        const droneFollowControl = document.getElementById('droneFollowControl');
+        const droneFollowSelect = document.getElementById('droneFollow');
+        const droneResetCamBtn = document.getElementById('droneResetCam');
         const droneEntities = [];
         const DRONE_PALETTE = [
           '#38bdf8',
@@ -1275,6 +1288,30 @@
           return { lon: 2.3425, lat: 48.8608 };
         }
 
+        function syncFollowOptions() {
+          droneFollowSelect.innerHTML = '<option value="">Free camera</option>';
+          for (const entity of droneEntities) {
+            const opt = document.createElement('option');
+            opt.value = entity.id;
+            opt.textContent = entity.label?.text?.getValue?.() ?? entity.name ?? entity.id;
+            droneFollowSelect.appendChild(opt);
+          }
+          droneFollowSelect.value = '';
+        }
+
+        function followDroneById(id) {
+          if (!id) {
+            viewer.trackedEntity = undefined;
+            droneFollowSelect.value = '';
+            return;
+          }
+          const target = droneEntities.find((e) => e.id === id);
+          if (target) {
+            viewer.trackedEntity = target;
+            droneFollowSelect.value = target.id;
+          }
+        }
+
         function clearDrones() {
           if (viewer.trackedEntity && droneEntities.includes(viewer.trackedEntity)) {
             viewer.trackedEntity = undefined;
@@ -1283,6 +1320,7 @@
             viewer.entities.remove(entity);
           }
           droneEntities.length = 0;
+          syncFollowOptions();
           viewer.clock.shouldAnimate = false;
         }
 
@@ -1338,6 +1376,7 @@
               ]),
               position,
               orientation: new Cesium.VelocityOrientationProperty(position),
+              viewFrom: new Cesium.Cartesian3(-120, -40, 55),
               ellipsoid: {
                 radii: new Cesium.Cartesian3(7.0, 4.5, 1.8),
                 material: color.withAlpha(0.95),
@@ -1373,6 +1412,7 @@
             });
             droneEntities.push(entity);
           }
+          syncFollowOptions();
         }
 
         function setDronesEnabled(enabled) {
@@ -1380,12 +1420,31 @@
           dronesToggleBtn.textContent = `Drones: ${enabled ? 'ON' : 'OFF'}`;
           droneCountControl.hidden = !enabled;
           dronesRegenBtn.hidden = !enabled;
+          droneFollowControl.hidden = !enabled;
+          droneResetCamBtn.hidden = !enabled;
           if (enabled) {
             spawnRandomDrones(Number(droneCountSelect.value) || 6);
           } else {
             clearDrones();
           }
         }
+
+        const droneClickHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+        droneClickHandler.setInputAction((movement) => {
+          if (dronesToggleBtn.getAttribute('aria-pressed') !== 'true') return;
+          const picked = viewer.scene.pick(movement.position);
+          if (picked?.id && droneEntities.includes(picked.id)) {
+            followDroneById(picked.id.id);
+          }
+        }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+        droneFollowSelect.addEventListener('change', () => {
+          followDroneById(droneFollowSelect.value);
+        });
+        droneResetCamBtn.addEventListener('click', () => {
+          followDroneById('');
+          void frame3DView(viewer, tileset, layerJson, cogMode);
+        });
 
         dronesToggleBtn.addEventListener('click', () => {
           setDronesEnabled(dronesToggleBtn.getAttribute('aria-pressed') !== 'true');
