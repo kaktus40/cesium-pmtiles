@@ -88,20 +88,20 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^26.6.11",
-    "@typescript-eslint/eslint-plugin": "^8.75.0",
-    "@typescript-eslint/parser": "^8.75.0",
+    "@types/node": "^26.6.12",
+    "@typescript-eslint/eslint-plugin": "^8.76.0",
+    "@typescript-eslint/parser": "^8.76.0",
     "@vitest/coverage-v8": "^5.1.2",
     "@vitest/eslint-plugin": "~1.5.0",
-    "cesium": "^1.136.0",
-    "eslint": "^10.16.0",
+    "cesium": "^1.148.1",
+    "eslint": "^10.17.0",
     "eslint-config-prettier": "^10.2.0",
     "fake-indexeddb": "^6.2.9",
     "globals": "^17.15.0",
-    "prettier": "^3.10.2",
+    "prettier": "^3.10.3",
     "tsup": "^9.0.0",
-    "typescript": "^5.7.2",
-    "typescript-eslint": "^8.75.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.76.0",
     "vitest": "^5.1.2"
   }
 }
