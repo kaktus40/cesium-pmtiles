@@ -275,6 +275,26 @@ await fetcher.fetchRange(url, startByte, endByte);
 
 ---
 
+### Persistent OPFS Byte-Range Cache (`OpfsRangeCache`)
+
+For repeat sessions over large PMTiles archives or COGs, you can attach an Origin Private File System (OPFS) persistent cache to a shared `RangeFetcher`. Cached `206` byte ranges are stored as flat binary files under the origin's private directory (`cesium-pmtiles-cache`), avoiding structured-clone overhead and surviving page reloads:
+
+```ts
+import { isOpfsSupported, OpfsRangeCache, RangeFetcher, ShardedPMTilesSource } from 'cesium-pmtiles';
+
+const opfsCache = isOpfsSupported() ? new OpfsRangeCache() : undefined;
+const rangeFetcher = new RangeFetcher(undefined, 6, opfsCache);
+
+const source = new ShardedPMTilesSource(
+  { url: './data/terrain_1m_z18.pmtiles', tileFormat: 'terrain', yScheme: 'tms' },
+  { fetcher: rangeFetcher },
+);
+```
+
+- **Trade-offs**: entries are keyed by `${url}|${start}-${end}|${etag}` (capped at `8 MiB` per entry by default via `maxEntryBytes`). Any OPFS quota/permission error degrades silently to a network `Range` fetch (`opfsCache.getStats()` tracks `hits`, `misses`, `bytesWritten`, `errors`).
+
+---
+
 ### Recipe: pan-direction prediction — prefetch where the user is heading {#recipe-pan-direction}
 
 Neighbour prefetch normally warms all four neighbours equally, but when the

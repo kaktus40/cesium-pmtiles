@@ -8,6 +8,7 @@
  * capped to avoid exhausting browser sockets, and transient failures are
  * retried with backoff. Byte offsets are `bigint` at the API boundary.
  */
+import { PersistentRangeCache } from './opfs-cache';
 import { RangeFetchOptions, RangeFetchResult } from './types';
 
 const MAX_NON_RANGE_BYTES = 10 * 1024 * 1024; // 10 MiB
@@ -126,6 +127,7 @@ export class RangeFetcher {
   constructor(
     private readonly fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
     maxConcurrency = 6,
+    private readonly persistentCache?: PersistentRangeCache,
   ) {
     this.maxConcurrency = maxConcurrency;
   }
@@ -332,11 +334,27 @@ export class RangeFetcher {
     end: number,
     options: RangeFetchOptions,
   ): Promise<RangeFetchResult | null> {
+    const cacheKey = `${url}|${start}-${end}|${options.etag ?? ''}`;
+    if (this.persistentCache) {
+      const cached = await this.persistentCache.get(cacheKey);
+      if (cached !== null) {
+        return {
+          data: cached,
+          etag: options.etag,
+          status: 206,
+        };
+      }
+    }
+
     let attempt = 0;
 
     while (true) {
       try {
-        return await this.executeOnce(url, start, end, options);
+        const result = await this.executeOnce(url, start, end, options);
+        if (result && result.status === 206 && this.persistentCache) {
+          void this.persistentCache.put(cacheKey, result.data.slice(0));
+        }
+        return result;
       } catch (err) {
         if (
           err instanceof RangeNotSupportedError ||

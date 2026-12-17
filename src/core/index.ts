@@ -32,6 +32,7 @@ export * from './cog-rasterize';
 export * from './cog-decoder';
 export * from './cog-metadata-cache';
 export * from './cog-idb-cache';
+export * from './opfs-cache';
 export * from './adaptive-quality';
 export * from './provider-stats';
 export * from './cog-worker';
