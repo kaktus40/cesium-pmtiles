@@ -29,6 +29,8 @@ Service Worker
    │  Decompresses gzip (0x1f 0x8b) if needed and returns bytes to CesiumJS
 ```
 
+> **Writer contract (why `scripts/validate-paris-datasets.mjs` exists):** step 3 only works if the archive writer computed each `tile_id` with the standard Hilbert curve over exactly the coordinates it advertises (subtileset URIs for buildings, `layer.json` ranges for terrain). A writer using a truncated/masked coordinate still produces a spec-valid header, readable metadata and the correct payload count — but every lookup misses, because the stored IDs decode to a constant `x` per zoom instead of the advertised columns. The validator samples real advertised coordinates through `ShardedPMTilesSource.getTile` and checks the decompressed payload magic (`glTF` / `RIFF`), which turns that silent dataset corruption into a loud pre-publication failure. Shard placement is part of the same contract: payloads belong to shard `x % shard_count` computed from the advertised `x`.
+
 ---
 
 ## 2. Source Code Layout (`src/`)

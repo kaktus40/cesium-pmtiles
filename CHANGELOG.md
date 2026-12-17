@@ -20,8 +20,17 @@ Trusted Publishing with `--provenance`). Note that npm only ever carried
   `buildings_3dtiles_drape` (ortho-textured draped GLBs, 30 shards).
   The viewer gains a **Dataset** selector switching between the three
   variants (reload via `?buildings=` manifest, same R2/relative base as
-  the preset). `scripts/publish-r2-data.mjs` gained `--concurrency=N`
-  for large re-publications; the full bucket now holds ~3.4 GB.
+  the preset). The first regeneration shipped archives whose Hilbert
+  `tile_id`s collapsed to a constant `x` per zoom (payloads present but
+  unreachable by coordinate); the corrected regeneration uses standard
+  addressing and matching `x % shard_count` routing, guarded before
+  publication by the new `scripts/validate-paris-datasets.mjs` (samples
+  real subtileset GLB URIs, terrain `layer.json` ranges and the imagery
+  centre tile through the library; 12/12 required).
+  `scripts/publish-r2-data.mjs` gained `--concurrency=N`,
+  `--only-buildings` (buildings-only refresh) and `--wipe` (delete the
+  planned objects, verify 404, then re-upload from zero); the full
+  bucket now holds ~3.4 GB.
 
 ### Added
 
