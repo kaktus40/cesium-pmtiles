@@ -7,6 +7,7 @@
  * Cesium import, so the library stays Cesium-version agnostic.
  */
 export * from './imagery-provider';
+export * from './vector-imagery-provider';
 export * from './terrain-provider';
 export * from './resource-hook';
 export * from './quantized-mesh';

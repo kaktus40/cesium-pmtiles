@@ -13,6 +13,7 @@ export * from './promise-lru-cache';
 export * from './varint';
 export * from './hilbert';
 export * from './gzip';
+export * from './mvt-decoder';
 export * from './range-fetcher';
 export * from './archive';
 export * from './subtileset-resolver';

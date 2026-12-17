@@ -28,6 +28,7 @@
  * available and re-export everything, COG included.
  */
 export * from '../cesium/imagery-provider';
+export * from '../cesium/vector-imagery-provider';
 export * from '../cesium/terrain-provider';
 export * from '../cesium/resource-hook';
 export * from '../cesium/quantized-mesh';

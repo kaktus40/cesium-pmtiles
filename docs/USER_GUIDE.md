@@ -295,6 +295,34 @@ const source = new ShardedPMTilesSource(
 
 ---
 
+### Vector Tiles (`PMTilesVectorImageryProvider` — MVT / PBF)
+
+To overlay Mapbox Vector Tiles (`.mvt`/`.pbf`) stored in a PMTiles v3 archive onto CesiumJS terrain or 3D Tiles without any external dependency, use `PMTilesVectorImageryProvider`:
+
+```ts
+import { PMTilesVectorImageryProvider, ShardedPMTilesSource } from 'cesium-pmtiles/pmtiles';
+
+const vectorSource = new ShardedPMTilesSource({
+  url: './data/roads_labels.pmtiles',
+  tileFormat: 'mvt',
+  yScheme: 'xyz',
+});
+
+const vectorLayer = viewer.imageryLayers.addImageryProvider(
+  new PMTilesVectorImageryProvider({
+    source: vectorSource,
+    cesium: Cesium,
+    maximumLevel: 16,
+    layerStyles: {
+      roads: { strokeStyle: '#facc15', lineWidth: 2 },
+      places: { fillStyle: '#38bdf8', textField: 'name' },
+    },
+  }),
+);
+```
+
+---
+
 ### Recipe: pan-direction prediction — prefetch where the user is heading {#recipe-pan-direction}
 
 Neighbour prefetch normally warms all four neighbours equally, but when the
