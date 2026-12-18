@@ -310,6 +310,7 @@ export class PMTilesArchive {
       );
       const text = new TextDecoder().decode(decompressed);
       this.metadataCache = JSON.parse(text);
+      this.initialBuffer = null;
       return this.metadataCache as T;
     });
   }

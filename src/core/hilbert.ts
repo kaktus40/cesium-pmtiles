@@ -40,6 +40,6 @@ export function zxyToTileId(z: number, x: number, y: number): bigint {
  * Flip Y coordinate between TMS (bottom-left origin) and XYZ (top-left origin).
  */
 export function flipY(z: number, y: number): number {
-  const ny = 1 << z;
+  const ny = 2 ** z;
   return ny - 1 - y;
 }

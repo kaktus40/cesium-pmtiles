@@ -2,9 +2,15 @@
  * Direct CesiumJS terrain provider for quantized-mesh PMTiles (Mode B).
  *
  * Cesium drives requests from its `GeographicTilingScheme`, whose tile
- * `y` is TMS-oriented (origin at the south); this provider converts to the
- * dataset's stored scheme, fetches the `.terrain` payload through
- * `ShardedPMTilesSource`, and decodes it with `decodeQuantizedMesh`.
+ * `y` is north-origin (XYZ). `TileAvailability` also indexes ranges in
+ * north-origin (XYZ) coordinates, so `layer.json` `available` ranges
+ * (which default to `scheme: "tms"`, south-origin) are flipped to XYZ
+ * during `initialize()`. `requestYScheme` defaults to `'tms'` for
+ * backward compatibility with existing terrain sources; callers whose
+ * PMTiles archive stores true TMS `tile_id`s with `yScheme: 'tms'`
+ * should pass `requestYScheme: 'xyz'`. The provider fetches the
+ * `.terrain` payload through `ShardedPMTilesSource` and decodes it
+ * with `decodeQuantizedMesh`.
  *
  * Decoded meshes are kept in a promise LRU (`tileCacheMaxEntries`,
  * default 96): Cesium may re-request a tile after its own cache evicts
@@ -67,7 +73,7 @@ export interface PMTilesTerrainProviderOptions {
   source: ShardedPMTilesSource;
   /** Cesium namespace (e.g. `import * as Cesium from 'cesium'`). */
   cesium: typeof import('cesium');
-  /** Y-axis convention of CesiumTerrainProvider requests (default: `'tms'`). */
+  /** Y-axis convention passed to `source.getTile` (default: `'tms'` for backward compatibility; Cesium `GeographicTilingScheme` passes XYZ). */
   requestYScheme?: YScheme;
   /**
    * Report vertex-normal lighting capability to Cesium (default `false`).
@@ -95,10 +101,10 @@ export interface PMTilesTerrainProviderOptions {
    */
   prefetchNeighbors?: boolean;
   /**
-   * Highest zoom level served (default 22, further limited by the
-   * deepest level present in `layer.json` availability when coding
-   * ranges are published). The adaptive-quality controller mirrors
-   * its effective cap here.
+   * Highest zoom level served (default 22, further limited by
+   * `layer.json.maxzoom` and by the deepest level present in
+   * `layer.json.available` when ranges are published). The
+   * adaptive-quality controller mirrors its effective cap here.
    */
   maximumLevel?: number;
   /**
@@ -171,7 +177,7 @@ export class PMTilesTerrainProvider {
       initialMaximumLevel: this.maximumLevel,
       minimumLevel: 0,
     });
-    this.availability = new Cesium.TileAvailability(this.tilingScheme, 22);
+    this.availability = new Cesium.TileAvailability(this.tilingScheme, this.maximumLevel);
 
     // The archive init (first Range requests of the session) is the
     // controller's first timing signal, like the COG metadata read.
@@ -205,21 +211,33 @@ export class PMTilesTerrainProvider {
     this.layerJson = meta;
 
     let derivedMaximumLevel = this.maximumLevel;
+    if (typeof this.layerJson.maxzoom === 'number' && Number.isFinite(this.layerJson.maxzoom)) {
+      derivedMaximumLevel = Math.min(
+        derivedMaximumLevel,
+        Math.max(0, Math.floor(this.layerJson.maxzoom)),
+      );
+    }
     if (Array.isArray(this.layerJson.available)) {
       const levels = this.layerJson.available as Array<
         Array<{ startX: number; startY: number; endX: number; endY: number }>
       >;
+      const scheme =
+        typeof this.layerJson.scheme === 'string' ? this.layerJson.scheme.toLowerCase() : 'tms';
+      const isTms = scheme !== 'xyz' && scheme !== 'slippymap';
       let deepestPublishedLevel = -1;
       for (let level = 0; level < levels.length; level++) {
         const ranges = levels[level];
         if (!ranges) continue;
         if (ranges.length > 0) deepestPublishedLevel = level;
+        const ny = isTms ? tileGridBounds(this.tilingScheme, level, 'geographic').maxY + 1 : 0;
         for (const r of ranges) {
-          this.availability.addAvailableTileRange(level, r.startX, r.startY, r.endX, r.endY);
+          const startY = isTms ? ny - 1 - r.endY : r.startY;
+          const endY = isTms ? ny - 1 - r.startY : r.endY;
+          this.availability.addAvailableTileRange(level, r.startX, startY, r.endX, endY);
         }
       }
       if (deepestPublishedLevel >= 0) {
-        derivedMaximumLevel = Math.min(this.maximumLevel, deepestPublishedLevel);
+        derivedMaximumLevel = Math.min(derivedMaximumLevel, deepestPublishedLevel);
       }
     }
     // The deepest published availability level becomes the served
@@ -279,7 +297,11 @@ export class PMTilesTerrainProvider {
       if (tile.isGzipped || isGzipBytes(bytes)) {
         bytes = await decompressGzip(bytes, this.source.config.decompressGzip);
       }
-      return decodeQuantizedMesh(toStandaloneArrayBuffer(bytes));
+      // QuantizedMeshTerrainData consumes raw oct-encoded bytes (`encodedNormals`),
+      // so skip decoding Float32Array vertexNormals per vertex.
+      return decodeQuantizedMesh(toStandaloneArrayBuffer(bytes), {
+        decodeVertexNormals: false,
+      });
     };
     // Only the actual fetch+gunzip+decode is timed (cache hits reuse
     // the loader's settled promise and are never re-observed).
