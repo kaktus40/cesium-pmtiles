@@ -253,4 +253,38 @@ describe('PMTilesSwRouter production queue (prop. 11)', () => {
     // .spz is already gzipped by spec and must not be decompressed by the router.
     expect(new Uint8Array(await spzRes.arrayBuffer())).toEqual(spzGzipHeader);
   });
+
+  it('serves 3D Tiles 1.1 implicit .subtree files as application/octet-stream', async () => {
+    const subtreePayload = new Uint8Array([0x73, 0x75, 0x62, 0x74, 1, 0, 0, 0]);
+    const archive = buildPMTilesBuffer({
+      tiles: [{ tileId: zxyToTileId(0, 0, 0), data: new Uint8Array([1]) }],
+    });
+    const baseFetch = rangeFetchMock(archive);
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('subtrees/0/0/0.subtree')) {
+        return new Response(subtreePayload, { status: 200 });
+      }
+      return baseFetch(input, init);
+    });
+
+    const router = new PMTilesSwRouter({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      datasets: {
+        implicit: {
+          url: 'https://cdn.example/implicit_meta/0.pmtiles',
+          tileFormat: 'glb',
+          yScheme: 'xyz',
+          subtilesetBaseUrl: 'https://cdn.example/implicit_meta/',
+        },
+      },
+    });
+
+    const res = await router.handleRequest(
+      new Request('http://localhost/__pmtiles__/implicit/subtrees/0/0/0.subtree'),
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toBe('application/octet-stream');
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(subtreePayload);
+  });
 });

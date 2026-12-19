@@ -15,6 +15,7 @@ export * from './quantized-mesh';
 export * from './building-style';
 export * from './offline-viewer';
 export * from './cog-imagery-provider';
+export * from './multi-cog-imagery-provider';
 export * from './cog-terrain-provider';
 export * from './cog-rasterizer';
 export * from './tile-prefetch';

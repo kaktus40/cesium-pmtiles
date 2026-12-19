@@ -23,6 +23,7 @@
  * available and re-export everything, PMTiles included.
  */
 export * from '../cesium/cog-imagery-provider';
+export * from '../cesium/multi-cog-imagery-provider';
 export * from '../cesium/cog-terrain-provider';
 export * from '../cesium/cog-rasterizer';
 export * from '../cesium/offline-viewer';

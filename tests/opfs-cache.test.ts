@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   isOpfsSupported,
   OpfsRangeCache,
+  precacheBounds,
   RangeFetcher,
   ShardedPMTilesSource,
   TileType,
@@ -244,5 +245,96 @@ describe('OpfsRangeCache', () => {
     const res3 = await s3.getTile(1, 0, 0, 'xyz');
     expect(new Uint8Array(res3!.data)).toEqual(tileV2);
     expect(mockFetch).toHaveBeenCalledTimes(5); // +1 header +1 updated tile
+  });
+
+  it('precacheBounds warms OPFS so a reload serves tiles without extra Range fetches', async () => {
+    const { rootHandle } = createMockOpfsRoot();
+    const cache = new OpfsRangeCache({
+      getDirectory: async () => rootHandle,
+    });
+    const tileBytes = new Uint8Array([9, 8, 7, 6]);
+    const archive = buildPMTilesBuffer({
+      tiles: [{ tileId: zxyToTileId(1, 1, 0), data: tileBytes }],
+      tileType: TileType.Png,
+    });
+
+    const mockFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const range = new Headers(init?.headers).get('Range') ?? '';
+      const m = /^bytes=(\d+)-(\d+)$/.exec(range);
+      const start = m ? Number(m[1]) : 0;
+      const end = m ? Number(m[2]) : archive.length - 1;
+      return new Response(archive.slice(start, end + 1), {
+        status: 206,
+        headers: {
+          'Content-Range': `bytes ${start}-${end}/${archive.length}`,
+          ETag: '"precache-v1"',
+        },
+      });
+    });
+
+    const s1 = new ShardedPMTilesSource(
+      {
+        url: 'https://cdn.example/precache.pmtiles',
+        tileFormat: 'png',
+        yScheme: 'xyz',
+        tileCacheSize: 0,
+        persistentCache: cache,
+      },
+      { fetchImpl: mockFetch as unknown as typeof fetch },
+    );
+
+    const progressCalls: Array<[number, number]> = [];
+    const summary = await precacheBounds({
+      source: s1,
+      west: 10,
+      south: 10,
+      east: 20,
+      north: 20,
+      minZoom: 1,
+      maxZoom: 1,
+      tilingScheme: 'web-mercator',
+      concurrency: 2,
+      onProgress: (done, total) => progressCalls.push([done, total]),
+    });
+
+    expect(summary).toEqual({
+      tilesChecked: 1,
+      tilesCached: 1,
+      tilesMissing: 0,
+      aborted: false,
+    });
+    expect(progressCalls).toEqual([[1, 1]]);
+    const callsAfterPrecache = mockFetch.mock.calls.length;
+
+    // Second source on reload: header revalidates (1 Range), tile comes from OPFS (0 tile fetches).
+    const s2 = new ShardedPMTilesSource(
+      {
+        url: 'https://cdn.example/precache.pmtiles',
+        tileFormat: 'png',
+        yScheme: 'xyz',
+        tileCacheSize: 0,
+        persistentCache: cache,
+      },
+      { fetchImpl: mockFetch as unknown as typeof fetch },
+    );
+    const cached = await s2.getTile(1, 1, 0, 'xyz');
+    expect(new Uint8Array(cached!.data)).toEqual(tileBytes);
+    expect(mockFetch).toHaveBeenCalledTimes(callsAfterPrecache + 1);
+
+    // Pre-aborted AbortSignal exits early cleanly.
+    const ac = new AbortController();
+    ac.abort();
+    const abortedRes = await precacheBounds({
+      source: s2,
+      west: -10,
+      south: -10,
+      east: 10,
+      north: 10,
+      minZoom: 0,
+      maxZoom: 2,
+      signal: ac.signal,
+    });
+    expect(abortedRes.aborted).toBe(true);
+    expect(abortedRes.tilesChecked).toBe(0);
   });
 });

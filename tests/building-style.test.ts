@@ -137,8 +137,10 @@ describe('createBuildingStyleShader', () => {
       roofMaterialProperty: 'roof',
       drapeAlpha: 0.4,
       enableDraping: false,
+      showExpression: '${h_m} >= 10',
     });
     expect(fake.styleOptions[0]!.meta!.buildingHeightMeters).toBe('${h_m}');
+    expect((fake.styleOptions[0] as { show?: string }).show).toBe('${h_m} >= 10');
     expect(fake.styleOptions[0]!.meta!.buildingLevels).toBe('${stories}');
     // enableDraping:false wins over drapeAlpha for the initial uniform.
     expect(fake.shaderOptions[0]!.uniforms!.u_drapeAlpha!.value).toBe(0);

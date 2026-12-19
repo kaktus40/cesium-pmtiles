@@ -116,17 +116,19 @@
       try {
         const sensors = await import('https://esm.sh/cesiumjs-open-sensor@2.5.0?external=cesium');
         sensors.configureCesium(Cesium);
-        const manager = new sensors.SensorManager(viewer.scene, { backend: 'auto' });
+        // Use 'webgl2' explicitly: cesiumjs-open-sensor@2.5.0's WebGPU WGSL
+        // compute shader uses `let meta = ...`, which newer Chrome/Dawn rejects
+        // as a WGSL reserved keyword.
+        const manager = new sensors.SensorManager(viewer.scene, { backend: 'webgl2' });
         await manager.initializeGpu();
-        if (typeof sensors.attachLocalTerrainClipmap === 'function') {
-          sensors.attachLocalTerrainClipmap(manager, {
-            heights: grid.heights,
-            width: grid.width,
-            height: grid.height,
-            west: grid.west,
-            south: grid.south,
-            east: grid.east,
-            north: grid.north,
+        let clipmapMode = 'globe-readback';
+        if (typeof manager.attachHeightGrid === 'function') {
+          manager.attachHeightGrid(grid);
+          clipmapMode = 'direct height-grid';
+        } else if (typeof manager.attachLocalTerrainClipmap === 'function') {
+          manager.attachLocalTerrainClipmap(viewer.scene.globe, origin, 1200, {
+            width: 128,
+            height: 128,
           });
         }
         const sensor = sensors.DetailedSensor.conic({
@@ -137,7 +139,7 @@
         });
         manager.add(sensor);
         statusEl.textContent =
-          `Ready: elevation grid ${grid.width}×${grid.height} (${grid.minHeight.toFixed(1)}–${grid.maxHeight.toFixed(1)} m) + cesiumjs-open-sensor active.`;
+          `Ready: elevation grid ${grid.width}×${grid.height} (${grid.minHeight.toFixed(1)}–${grid.maxHeight.toFixed(1)} m, ${clipmapMode}) + cesiumjs-open-sensor active.`;
       } catch {
         // Offline / air-gapped fallback: render a translucent Cesium cone preview
         viewer.entities.add({

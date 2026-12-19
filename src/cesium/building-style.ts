@@ -40,6 +40,8 @@ export interface BuildingStyleShaderOptions {
   enableDraping?: boolean;
   /** Highlight color used by `applyHoverHighlight` (default: `#ffc740`). */
   highlightColor?: Color;
+  /** Optional Cesium3DTileStyle `show` expression (e.g. `'${height} >= 10'`) for metadata filtering. */
+  showExpression?: string;
 }
 
 /**
@@ -111,6 +113,7 @@ export function createBuildingStyleShader(options: BuildingStyleShaderOptions): 
   // (Height-gradient expressions are dataset/version sensitive; apps can override style.color.)
   const style = new Cesium.Cesium3DTileStyle({
     color: "rgba(204, 210, 205, 1.0)",
+    ...(options.showExpression ? { show: options.showExpression } : {}),
     meta: {
       buildingHeightMeters: '${' + heightProperty + '}',
       buildingLevels: '${' + levelsProperty + '}',

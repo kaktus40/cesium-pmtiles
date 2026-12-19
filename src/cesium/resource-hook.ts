@@ -61,6 +61,42 @@ function parsePMTilesUrl(url: string): { alias: string; path: string } | null {
 }
 
 /**
+ * Resolve a `pmtiles://<datasetAlias>/...` resource directly to a standalone
+ * `ArrayBuffer` (decompressing gzipped `.glb`/`.gltf`/`.bin`/`.terrain` payloads).
+ *
+ * Useful for passing cached PMTiles 3D Tiles payloads straight into external
+ * decoders (such as `cesiumjs-open-sensor` `Tiles3dWorkerPool`) without
+ * triggering duplicate network fetches. Returns `null` when the URL is not a
+ * registered `pmtiles://` resource or when the tile/resource is absent.
+ */
+export async function fetchPMTilesResourceBytes(
+  url: string,
+  registry: PMTilesRegistry,
+): Promise<ArrayBuffer | null> {
+  const parsed = parsePMTilesUrl(url);
+  if (!parsed) return null;
+  const regEntry = registry.get(parsed.alias);
+  if (!regEntry) return null;
+
+  const source = regEntry instanceof ShardedPMTilesSource ? regEntry : regEntry.source;
+  const requestYScheme =
+    regEntry instanceof ShardedPMTilesSource ? undefined : regEntry.requestYScheme;
+
+  try {
+    const res = await resolveResource(
+      source,
+      parsed.alias,
+      parsed.path,
+      requestYScheme,
+      { responseType: 'arraybuffer' },
+    );
+    return res instanceof ArrayBuffer ? res : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Install a `pmtiles://<datasetAlias>/...` interceptor on `Cesium.Resource.prototype._makeRequest`
  * (or `Cesium.Resource.fetch`) so `Cesium3DTileset` and `CesiumTerrainProvider` can load
  * `tileset.json`, `sub/*.json`, and `{z}/{x}/{y}.glb|.terrain` directly without a Service Worker.
@@ -145,12 +181,15 @@ async function resolveResource(
     return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
   }
 
-  if (resourcePath.startsWith('sub/') && resourcePath.endsWith('.json')) {
+  if (
+    (resourcePath.startsWith('sub/') && resourcePath.endsWith('.json')) ||
+    resourcePath.endsWith('.subtree')
+  ) {
     const sub = await source.getSubtileset(resourcePath);
     if (!sub) {
       throw new Error(`PMTiles subtileset not found: ${resourcePath}`);
     }
-    if (responseType === 'arraybuffer') {
+    if (responseType === 'arraybuffer' || resourcePath.endsWith('.subtree')) {
       return sub.data.buffer.slice(sub.data.byteOffset, sub.data.byteOffset + sub.data.byteLength);
     }
     const text = new TextDecoder().decode(sub.data);

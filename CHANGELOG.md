@@ -10,6 +10,28 @@ Trusted Publishing with `--provenance`). Note that npm only ever carried
 `0.3.0` version bump existed in git but were superseded before publication
 (their changes are folded into `0.2.1` / `0.3.1` below).
 
+## [0.6.1] — 2026-12-19
+
+### Added
+
+- **Offline bounds precaching** (`precacheBounds` in `src/core/precache.ts`):
+  warms `OpfsRangeCache` over a geographic bounding box and zoom range
+  (`'web-mercator'` or `'geographic'`, bounded `concurrency`, `AbortSignal`).
+- **3D Tiles 1.1 implicit `.subtree` & LBVH bridge**: `.subtree` MIME routing
+  (`application/octet-stream`) in `PMTilesSwRouter` and
+  `installPMTilesResourceHook`, plus `fetchPMTilesResourceBytes()` for
+  sharing cached `.glb`/`.b3dm` payloads with `cesiumjs-open-sensor` LBVH.
+- **Metadata filtering on building style**: `showExpression` option on
+  `createBuildingStyleShader()` (`src/cesium/building-style.ts`).
+- **Multi-COG mosaic & temporal switching**: `MultiCogImageryProvider`
+  (`src/cesium/multi-cog-imagery-provider.ts`) supporting spatial mosaics
+  and temporal layer switching via `setActiveIndex()`.
+- **Zero-dependency FlatGeobuf HTTP Range reader**: `readFgbHeader()` and
+  `queryFgbBounds()` (`src/core/fgb-decoder.ts`) with packed Hilbert
+  R-tree spatial index traversal over `RangeFetcher` / `OpfsRangeCache`.
+- **SPZ2 / KTX2 / `.subtree` end-to-end smoke script**:
+  `examples/step4-spz2-ktx2-smoke.mjs`.
+
 ## [0.6.0] — 2026-12-19
 
 ### Changed

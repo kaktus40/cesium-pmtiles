@@ -8,9 +8,11 @@
  * subtileset text/json and not-found errors, tile scheme selection,
  * defensive copies, and uninstall.
  */
+import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   PMTilesRegistry,
+  fetchPMTilesResourceBytes,
   installPMTilesResourceHook,
 } from '../src/cesium/resource-hook';
 
@@ -147,5 +149,35 @@ describe('installPMTilesResourceHook branches', () => {
     uninstall?.();
     uninstall = undefined;
     await expect(fetchFor('pmtiles://data/tileset.json')).resolves.toBe('original-fetch');
+  });
+
+  it('resolves implicit .subtree files and fetchPMTilesResourceBytes (incl. gzipped GLB/SPZ2)', async () => {
+    const subtreeBytes = new Uint8Array([0x73, 0x75, 0x62, 0x74, 1, 2, 3, 4]);
+    const glbBytes = new Uint8Array([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0]);
+    const gzGlb = new Uint8Array(gzipSync(glbBytes));
+
+    const source = stubSource({
+      getSubtileset: vi.fn(async (p: string) =>
+        p === 'subtrees/0/0/0.subtree' ? { data: subtreeBytes } : null,
+      ),
+      getTile: vi.fn(async (_z: number, _x: number, _y: number) => ({
+        data: gzGlb.buffer.slice(gzGlb.byteOffset, gzGlb.byteOffset + gzGlb.byteLength),
+        isGzipped: true,
+      })),
+    });
+
+    const registry = new Map([['buildings', { source }]]) as unknown as PMTilesRegistry;
+    const fetchFor = hookedFetch(registry);
+
+    const subBuf = (await fetchFor('pmtiles://buildings/subtrees/0/0/0.subtree')) as ArrayBuffer;
+    expect(new Uint8Array(subBuf)).toEqual(subtreeBytes);
+
+    // Direct byte resolution for external LBVH decoders (cesium-sensors)
+    const rawGlb = await fetchPMTilesResourceBytes('pmtiles://buildings/14/8296/5635.glb', registry);
+    expect(new Uint8Array(rawGlb!)).toEqual(glbBytes);
+
+    // Non-pmtiles or unknown alias returns null cleanly
+    expect(await fetchPMTilesResourceBytes('https://example.com/a.glb', registry)).toBeNull();
+    expect(await fetchPMTilesResourceBytes('pmtiles://unknown/1/0/0.glb', registry)).toBeNull();
   });
 });

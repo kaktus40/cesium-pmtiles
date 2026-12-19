@@ -413,15 +413,20 @@ export class PMTilesSwRouter {
       };
     }
 
-    // 2. Subtileset request: sub/*.json
-    if (resourcePath.startsWith('sub/') && resourcePath.endsWith('.json')) {
+    // 2. Subtileset or implicit 3D Tiles 1.1 subtree request: sub/*.json or *.subtree
+    if (
+      (resourcePath.startsWith('sub/') && resourcePath.endsWith('.json')) ||
+      resourcePath.endsWith('.subtree')
+    ) {
       const sub = await source.getSubtileset(resourcePath);
       if (!sub) {
         return null;
       }
       return {
         body: toStandaloneArrayBuffer(sub.data),
-        contentType: 'application/json',
+        contentType: resourcePath.endsWith('.subtree')
+          ? 'application/octet-stream'
+          : 'application/json',
       };
     }
 

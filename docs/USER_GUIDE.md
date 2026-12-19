@@ -293,6 +293,17 @@ const source = new ShardedPMTilesSource({
 You can also share a single `OpfsRangeCache` instance across multiple sources or COGs by passing it to `new RangeFetcher(undefined, 6, opfsCache)`.
 
 - **ETag safety & trade-offs**: entries are keyed by `${url}|${start}-${end}|${etag}` (capped at `8 MiB` per entry by default via `maxEntryBytes`). `PMTilesArchive` validates the archive header against the origin on init (`skipPersistentCache`), so in-place archive updates with a new `ETag` automatically bypass stale cached ranges. Any OPFS quota/permission error degrades silently to a network `Range` fetch (`opfsCache.getStats()` tracks `hits`, `misses`, `bytesWritten`, `errors`).
+- **Offline area pre-caching (`precacheBounds`)**: warm an area of interest into OPFS before going offline:
+  ```ts
+  import { precacheBounds } from 'cesium-pmtiles';
+  const res = await precacheBounds({
+    source,
+    west: 2.28, south: 48.85, east: 2.31, north: 48.87,
+    minZoom: 12, maxZoom: 15,
+    tilingScheme: 'geographic', // or 'web-mercator' for imagery
+    concurrency: 4,
+  });
+  ```
 
 ### Private Buckets, Bearer Tokens & Presigned URLs
 
@@ -400,9 +411,40 @@ const grid = await sampleElevationGrid({
 // grid.heights is a row-major Float32Array (north row first) in metres
 ```
 
-See [`examples/cesium-demo/sensors.html`](../examples/cesium-demo/sensors.html) for an end-to-end Paris demo combining `cesium-pmtiles` terrain/imagery/3D Tiles with `cesiumjs-open-sensor` (loaded from `esm.sh` with an automatic offline fallback).
+See [`examples/cesium-demo/sensors.html`](../examples/cesium-demo/sensors.html) for an end-to-end Paris demo combining `cesium-pmtiles` terrain/imagery/3D Tiles with `cesiumjs-open-sensor` (loaded from `esm.sh` with an automatic offline fallback), and `fetchPMTilesResourceBytes(uri, registry)` to share cached `.glb`/`.b3dm` payloads with `cesiumjs-open-sensor`'s LBVH worker pool without duplicate HTTP requests.
 
 ![cesium-pmtiles × cesiumjs-open-sensor Demo](assets/sensors-demo.png)
+
+### Multi-COG Mosaics & Temporal Switching (`MultiCogImageryProvider`)
+
+To drape adjacent UTM COGs (or switch between dated acquisitions) without a tile server, wrap multiple `CogImageryProvider` layers in `MultiCogImageryProvider`:
+
+```ts
+import { CogImageryProvider, MultiCogImageryProvider } from 'cesium-pmtiles/cog';
+
+const mosaic = new MultiCogImageryProvider({
+  cesium: Cesium,
+  mode: 'mosaic', // or 'temporal' with mosaic.setActiveIndex(i)
+  layers: [westCogProvider, eastCogProvider],
+});
+```
+
+### Static FlatGeobuf Queries (`readFgbHeader` & `queryFgbBounds`)
+
+To query static `.fgb` vector files by viewport bounding box via HTTP `Range` requests against their packed Hilbert R-tree (backed by `RangeFetcher` and optional `OpfsRangeCache`):
+
+```ts
+import { queryFgbBounds, RangeFetcher, readFgbHeader } from 'cesium-pmtiles/core';
+
+const fetcher = new RangeFetcher();
+const header = await readFgbHeader('./data/landmarks.fgb', fetcher);
+const features = await queryFgbBounds({
+  url: './data/landmarks.fgb',
+  fetcher,
+  header,
+  west: 2.28, south: 48.85, east: 2.31, north: 48.87,
+});
+```
 
 ---
 
