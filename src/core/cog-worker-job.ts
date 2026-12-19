@@ -177,6 +177,7 @@ export async function runCogWorkerJob(
         outputWidth: request.outputWidth,
         outputHeight: request.outputHeight,
         uint16StretchMax: request.uint16StretchMax ?? 65535,
+        ...(request.demRender ? { demRender: request.demRender } : {}),
       });
       // Item 3: optionally return copies of the decoded internal
       // tiles so the main thread can persist them (IndexedDB sample
@@ -216,7 +217,18 @@ export async function runCogWorkerJob(
         if (!ctx) {
           throw new Error(`COG worker rgba job ${request.id}: OffscreenCanvas 2d context unavailable.`);
         }
-        ctx.putImageData(new ImageData(rgba, request.outputWidth, request.outputHeight), 0, 0);
+        // Flip rows vertically so the transferred ImageBitmap matches WebGL's
+        // bottom-up texture origin (texImage2D ignores UNPACK_FLIP_Y_WEBGL
+        // for ImageBitmap), while `data` remains top-down for RGBA caches.
+        const w = request.outputWidth;
+        const h = request.outputHeight;
+        const rowBytes = w * 4;
+        const flipped = new Uint8ClampedArray(rgba.length);
+        for (let row = 0; row < h; row++) {
+          const srcOffset = (h - 1 - row) * rowBytes;
+          flipped.set(rgba.subarray(srcOffset, srcOffset + rowBytes), row * rowBytes);
+        }
+        ctx.putImageData(new ImageData(flipped, w, h), 0, 0);
         return {
           id: request.id,
           ok: true,
@@ -225,6 +237,30 @@ export async function runCogWorkerJob(
           height: request.outputHeight,
           data: toStandaloneArrayBuffer(rgba),
           bitmap: canvas.transferToImageBitmap(),
+          ...(returnedSamples ? { samples: returnedSamples } : {}),
+        };
+      }
+      if (
+        request.preferBitmap &&
+        typeof createImageBitmap === 'function' &&
+        typeof ImageData !== 'undefined'
+      ) {
+        const bitmap = await createImageBitmap(
+          new ImageData(
+            rgba as Uint8ClampedArray<ArrayBuffer>,
+            request.outputWidth,
+            request.outputHeight,
+          ),
+          { imageOrientation: 'flipY', premultiplyAlpha: 'none' },
+        );
+        return {
+          id: request.id,
+          ok: true,
+          kind: request.kind,
+          width: request.outputWidth,
+          height: request.outputHeight,
+          data: toStandaloneArrayBuffer(rgba),
+          bitmap,
           ...(returnedSamples ? { samples: returnedSamples } : {}),
         };
       }

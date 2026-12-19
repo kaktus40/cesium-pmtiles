@@ -15,6 +15,7 @@
  */
 import { PMTilesArchive } from './archive';
 import { flipY, zxyToTileId } from './hilbert';
+import { OpfsRangeCache, PersistentRangeCache, isOpfsSupported } from './opfs-cache';
 import { PromiseLruCache } from './promise-lru-cache';
 import { RangeFetcher } from './range-fetcher';
 import { SubtilesetResolution, SubtilesetResolver } from './subtileset-resolver';
@@ -58,6 +59,17 @@ export interface ShardedSourceOptions {
   fetchImpl?: typeof fetch;
 }
 
+function resolvePersistentCache(
+  option: DatasetConfig['persistentCache'],
+): PersistentRangeCache | undefined {
+  if (!option) return undefined;
+  if (typeof option === 'object' && 'get' in option && 'put' in option) {
+    return option;
+  }
+  if (!isOpfsSupported()) return undefined;
+  return new OpfsRangeCache(option === true ? {} : option);
+}
+
 /**
  * Unified PMTiles v3 source supporting both single `.pmtiles` archives
  * and multi-shard `<stem>.shards.json` manifests routed by `x % shard_count`.
@@ -89,8 +101,42 @@ export class ShardedPMTilesSource {
     options: ShardedSourceOptions = {},
   ) {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
-    this.fetcher = options.fetcher ?? new RangeFetcher(this.fetchImpl);
+    const auth =
+      config.headers || config.signUrl || config.onUnauthorized
+        ? {
+            headers: config.headers,
+            signUrl: config.signUrl,
+            onUnauthorized: config.onUnauthorized,
+          }
+        : undefined;
+    this.fetcher =
+      options.fetcher ??
+      new RangeFetcher(this.fetchImpl, 6, resolvePersistentCache(config.persistentCache), auth);
     this.yScheme = inferDefaultYScheme(config);
+  }
+
+  /** Fetch a manifest or metadata URL with configured auth headers / URL signing and 1-shot 401/403 retry. */
+  private async fetchWithAuth(url: string): Promise<Response> {
+    const run = async (): Promise<Response> => {
+      const headers =
+        typeof this.config.headers === 'function'
+          ? await this.config.headers()
+          : this.config.headers;
+      const targetUrl = this.config.signUrl ? await this.config.signUrl(url) : url;
+      return this.fetchImpl(targetUrl, headers ? { headers } : undefined);
+    };
+    const res = await run();
+    if ((res.status === 401 || res.status === 403) && this.config.onUnauthorized) {
+      const shouldRetry = await this.config.onUnauthorized({
+        url,
+        status: res.status,
+        attempt: 0,
+      });
+      if (shouldRetry) {
+        return run();
+      }
+    }
+    return res;
   }
 
   getManifest(): ShardsManifest | null {
@@ -173,7 +219,7 @@ export class ShardedPMTilesSource {
    */
   private fetchMetadataTextCached(url: string): Promise<string | null> {
     return this.metadataResourceCache.getOrLoad(url, async () => {
-      const res = await this.fetchImpl(url);
+      const res = await this.fetchWithAuth(url);
       return res.ok ? await res.text() : null;
     });
   }
@@ -273,7 +319,7 @@ export class ShardedPMTilesSource {
       return;
     }
 
-    const res = await this.fetchImpl(url);
+    const res = await this.fetchWithAuth(url);
     if (!res.ok) {
       throw new Error(`HTTP ${res.status} loading shards manifest ${url}`);
     }

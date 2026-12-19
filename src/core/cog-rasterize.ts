@@ -39,6 +39,7 @@ import { decodeCogTileSamples } from './cog-decoder';
 import {
   CogOverview,
   DecodedSamplesTile,
+  DemRenderOptions,
   PhotometricInterpretation,
   TiffMetadata,
 } from './cog-types';
@@ -529,9 +530,15 @@ export function composeRasterTile(options: {
   outputWidth: number;
   outputHeight: number;
   uint16StretchMax: number;
+  demRender?: DemRenderOptions;
 }): Uint8ClampedArray<ArrayBuffer> {
-  const { sources, mode, nativeCoords, outputWidth, outputHeight, uint16StretchMax } = options;
+  const { sources, mode, nativeCoords, outputWidth, outputHeight, uint16StretchMax, demRender } =
+    options;
   const rgba = new Uint8ClampedArray(outputWidth * outputHeight * 4);
+  const preparedDem =
+    demRender && mode === 'single' && sources[0]
+      ? prepareDemRender(sources[0], demRender)
+      : undefined;
 
   for (let i = 0; i < outputWidth * outputHeight; i++) {
     const nativeX = nativeCoords[i * 2] ?? 0;
@@ -558,6 +565,11 @@ export function composeRasterTile(options: {
     const px = (nativeX - source.originX) / source.pixelSizeX - 0.5;
     const py = (source.originY - nativeY) / source.pixelSizeY - 0.5;
     const meta = source.metadata;
+
+    if (preparedDem) {
+      renderDemPixel(rgba, out, source, px, py, preparedDem);
+      continue;
+    }
 
     if (meta.photometric === PhotometricInterpretation.Palette) {
       // Categorical indices: nearest neighbour only.
@@ -616,6 +628,137 @@ export function composeRasterTile(options: {
     }
   }
   return rgba;
+}
+
+const TERRAIN_STOPS: ReadonlyArray<readonly [number, number, number, number]> = [
+  [0.0, 29, 78, 56],
+  [0.2, 69, 137, 74],
+  [0.45, 196, 189, 108],
+  [0.7, 152, 104, 64],
+  [0.88, 175, 168, 162],
+  [1.0, 250, 250, 252],
+];
+
+const VIRIDIS_STOPS: ReadonlyArray<readonly [number, number, number, number]> = [
+  [0.0, 68, 1, 84],
+  [0.25, 59, 82, 139],
+  [0.5, 33, 145, 140],
+  [0.75, 94, 201, 98],
+  [1.0, 253, 231, 37],
+];
+
+function interpolatePalette(
+  t: number,
+  stops: ReadonlyArray<readonly [number, number, number, number]>,
+): [number, number, number] {
+  const clamped = Math.max(0, Math.min(1, t));
+  for (let i = 1; i < stops.length; i++) {
+    const a = stops[i - 1]!;
+    const b = stops[i]!;
+    if (clamped <= b[0]) {
+      const f = b[0] > a[0] ? (clamped - a[0]) / (b[0] - a[0]) : 0;
+      return [
+        Math.round(a[1] + f * (b[1] - a[1])),
+        Math.round(a[2] + f * (b[2] - a[2])),
+        Math.round(a[3] + f * (b[3] - a[3])),
+      ];
+    }
+  }
+  const last = stops[stops.length - 1]!;
+  return [last[1], last[2], last[3]];
+}
+
+interface PreparedDemRender {
+  mode: 'colormap' | 'hillshade';
+  minElev: number;
+  invSpan: number;
+  palette: 'terrain' | 'viridis' | 'grayscale';
+  paletteStops: readonly (readonly [number, number, number, number])[];
+  invTwoCellX: number;
+  invTwoCellY: number;
+  lx: number;
+  ly: number;
+  lz: number;
+}
+
+/** Precompute per-tile DEM rendering constants outside the per-pixel loop. */
+function prepareDemRender(
+  source: PreparedRasterSource,
+  demRender: DemRenderOptions,
+): PreparedDemRender {
+  const minElev = demRender.minElevation ?? source.metadata.statisticsMin ?? 0;
+  const maxElev = demRender.maxElevation ?? source.metadata.statisticsMax ?? 3000;
+  const span = maxElev - minElev;
+  const palette = demRender.palette ?? 'terrain';
+  const crsKind = source.metadata.crs?.kind;
+  const isProjected =
+    crsKind === 'transverse-mercator' ||
+    crsKind === 'web-mercator' ||
+    Math.abs(source.pixelSizeX) > 1;
+  const cellX = Math.max(1e-6, Math.abs(source.pixelSizeX) * (isProjected ? 1 : 111320));
+  const cellY = Math.max(1e-6, Math.abs(source.pixelSizeY) * (isProjected ? 1 : 110540));
+  const zFactor = demRender.zFactor ?? 1;
+  const zenithRad = ((90 - (demRender.altitudeDeg ?? 45)) * Math.PI) / 180;
+  const azimuthRad = ((demRender.azimuthDeg ?? 315) * Math.PI) / 180;
+  return {
+    mode: demRender.mode,
+    minElev,
+    invSpan: span > 0 ? 1 / span : 0,
+    palette,
+    paletteStops: palette === 'viridis' ? VIRIDIS_STOPS : TERRAIN_STOPS,
+    invTwoCellX: zFactor / (2 * cellX),
+    invTwoCellY: zFactor / (2 * cellY),
+    lx: Math.sin(zenithRad) * Math.sin(azimuthRad),
+    ly: Math.sin(zenithRad) * Math.cos(azimuthRad),
+    lz: Math.cos(zenithRad),
+  };
+}
+
+function renderDemPixel(
+  rgba: Uint8ClampedArray,
+  out: number,
+  source: PreparedRasterSource,
+  px: number,
+  py: number,
+  dem: PreparedDemRender,
+): void {
+  const center = sampleSource(source, px, py)?.[0];
+  if (center === undefined || !Number.isFinite(center)) return;
+
+  if (dem.mode === 'colormap') {
+    const t = dem.invSpan > 0 ? Math.max(0, Math.min(1, (center - dem.minElev) * dem.invSpan)) : 0;
+    if (dem.palette === 'grayscale') {
+      const v = Math.round(t * 255);
+      rgba[out] = v;
+      rgba[out + 1] = v;
+      rgba[out + 2] = v;
+      rgba[out + 3] = 255;
+      return;
+    }
+    const [r, g, b] = interpolatePalette(t, dem.paletteStops);
+    rgba[out] = r;
+    rgba[out + 1] = g;
+    rgba[out + 2] = b;
+    rgba[out + 3] = 255;
+    return;
+  }
+
+  // Hillshade mode: central-difference gradient in metres + Lambertian dot product.
+  const hW = sampleSource(source, px - 1, py)?.[0] ?? center;
+  const hE = sampleSource(source, px + 1, py)?.[0] ?? center;
+  const hN = sampleSource(source, px, py - 1)?.[0] ?? center;
+  const hS = sampleSource(source, px, py + 1)?.[0] ?? center;
+
+  const dzdx = (hE - hW) * dem.invTwoCellX;
+  const dzdy = (hS - hN) * dem.invTwoCellY;
+
+  const norm = Math.sqrt(dzdx * dzdx + dzdy * dzdy + 1);
+  const dot = Math.max(0, (-dzdx * dem.lx + dzdy * dem.ly + dem.lz) / norm);
+  const shade = Math.max(0, Math.min(255, Math.round(dot * 255)));
+  rgba[out] = shade;
+  rgba[out + 1] = shade;
+  rgba[out + 2] = shade;
+  rgba[out + 3] = 255;
 }
 /**
  * Bilinearly sample a row-major height grid at fractional pixel-centre

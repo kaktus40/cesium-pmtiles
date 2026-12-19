@@ -298,6 +298,10 @@
       const cogBandsMode = Boolean(cogRedUrl && cogGreenUrl && cogBlueUrl);
       // 16-bit stretch ceiling (reflectance x10000 bands: 3000 = 0.3 white).
       const cogStretch = Number(params.get('cogStretch') ?? '3000') || 3000;
+      const cogDemMode = params.get('cogDemMode'); // 'colormap' | 'hillshade'
+      const cogZFactor = Number(params.get('cogZFactor') ?? '1') || 1;
+      const persistentCacheEnabled = params.get('persistentCache') === '1';
+      const authDemoEnabled = params.get('authDemo') === '1';
       // Phase 1 preset `?sw=off` forces the direct providers (Mode B) instead
       // of the default Service Worker routing (Mode A), so the two Phase 1
       // integration modes can be compared from paris.html. Ignored in COG
@@ -617,15 +621,30 @@
             if (resp.ok) layerJson = await resp.json();
           } catch {}
         } else {
+          let authToken = 'expired-token';
+          const authConfig = authDemoEnabled
+            ? {
+                headers: () => ({ Authorization: `Bearer ${authToken}` }),
+                onUnauthorized: () => {
+                  authToken = 'demo-token';
+                  return true;
+                },
+              }
+            : {};
           const terrainSource = new ShardedPMTilesSource({
-            url: terrainUrl,
+            url: authDemoEnabled
+              ? new URL('__auth__/terrain_1m_z18.pmtiles', baseUrl).toString()
+              : terrainUrl,
             tileFormat: 'terrain',
             yScheme: 'tms',
+            ...(persistentCacheEnabled ? { persistentCache: true } : {}),
+            ...authConfig,
           });
           const buildingsSource = new ShardedPMTilesSource({
             url: buildingsUrl,
             tileFormat: 'glb',
             yScheme: 'xyz',
+            ...(persistentCacheEnabled ? { persistentCache: true } : {}),
           });
           installPMTilesResourceHook(Cesium.Resource, new Map([['buildings', buildingsSource]]));
           terrainProvider = new PMTilesTerrainProvider({
@@ -718,6 +737,9 @@
                 rangeFetcher: cogFetcher,
                 minimumLevel: 0,
                 maximumLevel: 18,
+                ...(cogDemMode === 'colormap' || cogDemMode === 'hillshade'
+                  ? { demRender: { mode: cogDemMode, zFactor: cogZFactor } }
+                  : {}),
                 ...(cogWorkerDecoder ? { cogWorkerDecoder } : {}),
                 ...(prefetchEnabled ? { prefetchNeighbors: true } : {}),
                 ...(idbCacheEnabled ? { idbCache: true } : {}),
@@ -729,6 +751,9 @@
                 rangeFetcher: cogFetcher,
                 minimumLevel: 0,
                 maximumLevel: 18,
+                ...(cogDemMode === 'colormap' || cogDemMode === 'hillshade'
+                  ? { demRender: { mode: cogDemMode, zFactor: cogZFactor } }
+                  : {}),
                 ...(cogWorkerDecoder ? { cogWorkerDecoder } : {}),
                 ...(prefetchEnabled ? { prefetchNeighbors: true } : {}),
                 ...(idbCacheEnabled ? { idbCache: true } : {}),
@@ -852,6 +877,9 @@
               url: imageryUrl,
               tileFormat: imageryExt,
               yScheme: imageryScheme,
+              // PMTilesImageryProvider caches decoded/encoded tile payloads in its own LRU;
+              // disabling the archive-level tileCache avoids redundant per-shard LRU bookkeeping.
+              tileCacheSize: 0,
             });
             let orthoMeta = null;
             try {

@@ -202,17 +202,18 @@ describe('PMTilesImageryProvider adaptive quality', () => {
 
     slow.on = false; // the link is fast again; the cap stays (monotone)
     const bitmap = await provider.requestImage(5, 5, 4);
-    // Served from the capped level-2 ancestor (1,1): the very same
-    // cached bitmap object, no second decode, no level-4 entry.
-    expect(bitmap).toBe(warm);
-    expect(decode()).toBe(1);
+    // Served from the capped level-2 ancestor (1,1): fresh ImageBitmap
+    // issued from the cached encoded tile (no extra network fetch, no level-4 entry).
+    expect(bitmap).toBeDefined();
+    expect(bitmap).not.toBe(warm);
+    expect(provider.getStats().cacheHits).toBe(1);
     const bitmapCache = (provider as unknown as { bitmapCache: Map<string, unknown> }).bitmapCache;
     expect(bitmapCache.get('2/1/1')).toBeDefined();
     expect(bitmapCache.get('4/5/5')).toBeUndefined();
 
-    // Another deep tile inside the same ancestor reuses it too.
+    // Another deep tile inside the same ancestor reuses the cached encoded entry too.
     await provider.requestImage(4, 6, 4);
-    expect(decode()).toBe(1);
+    expect(provider.getStats().cacheHits).toBe(2);
     provider.dispose();
   });
 

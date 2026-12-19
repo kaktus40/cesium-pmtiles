@@ -222,4 +222,35 @@ describe('PMTilesSwRouter production queue (prop. 11)', () => {
     expect(r1.status).toBe(200);
     expect(r2.status).toBe(200);
   });
+
+  it('serves 3D Tiles .ktx2 and .spz assets with proper Content-Type (and preserves .spz bytes)', async () => {
+    const ktx2Payload = new Uint8Array([0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30]);
+    const spzGzipHeader = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0xaa, 0xbb]);
+    const archive = buildPMTilesBuffer({
+      tiles: [
+        { tileId: zxyToTileId(1, 0, 0), data: ktx2Payload },
+        { tileId: zxyToTileId(1, 1, 0), data: spzGzipHeader },
+      ],
+    });
+    const router = new PMTilesSwRouter({
+      fetchImpl: rangeFetchMock(archive) as unknown as typeof fetch,
+      datasets: {
+        assets: { url: 'https://cdn.example/assets.pmtiles', tileFormat: 'glb', yScheme: 'xyz' },
+      },
+    });
+
+    const ktxRes = await router.handleRequest(
+      new Request('http://localhost/__pmtiles__/assets/1/0/0.ktx2'),
+    );
+    expect(ktxRes.status).toBe(200);
+    expect(ktxRes.headers.get('Content-Type')).toBe('image/ktx2');
+
+    const spzRes = await router.handleRequest(
+      new Request('http://localhost/__pmtiles__/assets/1/1/0.spz'),
+    );
+    expect(spzRes.status).toBe(200);
+    expect(spzRes.headers.get('Content-Type')).toBe('application/octet-stream');
+    // .spz is already gzipped by spec and must not be decompressed by the router.
+    expect(new Uint8Array(await spzRes.arrayBuffer())).toEqual(spzGzipHeader);
+  });
 });

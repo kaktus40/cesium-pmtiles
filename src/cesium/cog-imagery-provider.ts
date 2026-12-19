@@ -58,7 +58,7 @@ import {
   AdaptiveQualityOptions,
   resolveAdaptiveQualityController,
 } from '../core/adaptive-quality';
-import { TiffMetadata } from '../core/cog-types';
+import { DemRenderOptions, TiffMetadata } from '../core/cog-types';
 import { NativeCoordsCache } from '../core/native-coords-cache';
 import {
   ProviderStatsCollector,
@@ -194,6 +194,8 @@ export interface CogImageryProviderOptions {
    * is mirrored on the public `maximumLevel` property.
    */
   adaptiveQuality?: boolean | AdaptiveQualityController | AdaptiveQualityOptions;
+  /** Optional single-band DEM visualization (`colormap` / `hillshade`) in `'single'` mode. */
+  demRender?: DemRenderOptions;
 }
 
 /**
@@ -216,6 +218,8 @@ export class CogImageryProvider {
   readonly mode: 'single' | 'bands';
   /** Stretch ceiling for 16-bit samples (see options). */
   readonly uint16StretchMax: number;
+  /** Optional single-band DEM visualization mode. */
+  readonly demRender?: DemRenderOptions;
   readonly cesium: typeof import('cesium');
   readonly rangeFetcher: RangeFetcher;
   readonly minimumLevel: number;
@@ -311,6 +315,7 @@ export class CogImageryProvider {
       this.url = options.url;
     }
     this.uint16StretchMax = options.uint16StretchMax ?? 65535;
+    this.demRender = options.demRender;
     this.cesium = options.cesium;
     this.rangeFetcher = options.rangeFetcher;
     this.minimumLevel = options.minimumLevel ?? 0;
@@ -701,6 +706,7 @@ export class CogImageryProvider {
         outputWidth,
         outputHeight,
         uint16StretchMax: this.uint16StretchMax,
+        ...(this.demRender ? { demRender: this.demRender } : {}),
       });
     } catch {
       return undefined; // any cache/prepare failure: normal path decides
@@ -778,6 +784,7 @@ export class CogImageryProvider {
             outputWidth: tw,
             outputHeight: th,
             uint16StretchMax: this.uint16StretchMax,
+            ...(this.demRender ? { demRender: this.demRender } : {}),
             returnSamples: true,
           });
           await this.storeReturnedSamples(specs, samples);
@@ -791,6 +798,7 @@ export class CogImageryProvider {
           outputWidth: tw,
           outputHeight: th,
           uint16StretchMax: this.uint16StretchMax,
+          ...(this.demRender ? { demRender: this.demRender } : {}),
         });
       } catch (err) {
         console.warn(
@@ -818,6 +826,7 @@ export class CogImageryProvider {
       outputWidth: tw,
       outputHeight: th,
       uint16StretchMax: this.uint16StretchMax,
+      ...(this.demRender ? { demRender: this.demRender } : {}),
     });
   }
 
@@ -883,7 +892,12 @@ export class CogImageryProvider {
   private async rgbaToBitmap(rgba: Uint8ClampedArray): Promise<ImageBitmap> {
     const copy = new Uint8ClampedArray(rgba.length);
     copy.set(rgba);
-    return createImageBitmap(new ImageData(copy, this.tileWidth, this.tileHeight));
+    // CesiumJS WebGL textures expect flipY=true on imagery uploads, and
+    // WebGL texImage2D ignores UNPACK_FLIP_Y_WEBGL for ImageBitmap sources.
+    return createImageBitmap(new ImageData(copy, this.tileWidth, this.tileHeight), {
+      imageOrientation: 'flipY',
+      premultiplyAlpha: 'none',
+    });
   }
 
   /**
@@ -985,6 +999,7 @@ export class CogImageryProvider {
             outputWidth,
             outputHeight,
             uint16StretchMax: this.uint16StretchMax,
+            ...(this.demRender ? { demRender: this.demRender } : {}),
             // Item 3: collect decoded internal tiles for persistence.
             ...(this.idbCache ? { returnSamples: true } : {}),
           });

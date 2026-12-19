@@ -9,7 +9,7 @@
  * retried with backoff. Byte offsets are `bigint` at the API boundary.
  */
 import { PersistentRangeCache } from './opfs-cache';
-import { RangeFetchOptions, RangeFetchResult } from './types';
+import { RangeAuthOptions, RangeFetchOptions, RangeFetchResult } from './types';
 
 const MAX_NON_RANGE_BYTES = 10 * 1024 * 1024; // 10 MiB
 const MAX_RETRIES = 2;
@@ -128,6 +128,7 @@ export class RangeFetcher {
     private readonly fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
     maxConcurrency = 6,
     private readonly persistentCache?: PersistentRangeCache,
+    private readonly auth?: RangeAuthOptions,
   ) {
     this.maxConcurrency = maxConcurrency;
   }
@@ -334,8 +335,9 @@ export class RangeFetcher {
     end: number,
     options: RangeFetchOptions,
   ): Promise<RangeFetchResult | null> {
+    const usePersistentCache = Boolean(this.persistentCache) && !options.skipPersistentCache;
     const cacheKey = `${url}|${start}-${end}|${options.etag ?? ''}`;
-    if (this.persistentCache) {
+    if (usePersistentCache && this.persistentCache) {
       const cached = await this.persistentCache.get(cacheKey);
       if (cached !== null) {
         return {
@@ -347,11 +349,12 @@ export class RangeFetcher {
     }
 
     let attempt = 0;
+    let authRetried = false;
 
     while (true) {
       try {
         const result = await this.executeOnce(url, start, end, options);
-        if (result && result.status === 206 && this.persistentCache) {
+        if (result && result.status === 206 && usePersistentCache && this.persistentCache) {
           void this.persistentCache.put(cacheKey, result.data.slice(0));
         }
         return result;
@@ -362,6 +365,23 @@ export class RangeFetcher {
           options.signal?.aborted
         ) {
           throw err;
+        }
+
+        if (
+          err instanceof HttpStatusError &&
+          (err.status === 401 || err.status === 403) &&
+          !authRetried &&
+          this.auth?.onUnauthorized
+        ) {
+          authRetried = true;
+          const shouldRetry = await this.auth.onUnauthorized({
+            url,
+            status: err.status,
+            attempt,
+          });
+          if (shouldRetry) {
+            continue;
+          }
         }
 
         const isRetryableHttp =
@@ -391,7 +411,10 @@ export class RangeFetcher {
     const onExternalAbort = () => controller.abort();
     options.signal?.addEventListener('abort', onExternalAbort, { once: true });
 
+    const customHeaders =
+      typeof this.auth?.headers === 'function' ? await this.auth.headers() : this.auth?.headers;
     const headers: Record<string, string> = {
+      ...customHeaders,
       Range: `bytes=${start}-${end}`,
     };
     if (options.etag) {
@@ -399,7 +422,8 @@ export class RangeFetcher {
     }
 
     try {
-      const response = await this.fetchImpl(url, {
+      const targetUrl = this.auth?.signUrl ? await this.auth.signUrl(url) : url;
+      const response = await this.fetchImpl(targetUrl, {
         method: 'GET',
         headers,
         signal: controller.signal,

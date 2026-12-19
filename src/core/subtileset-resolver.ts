@@ -145,7 +145,12 @@ export class SubtilesetResolver {
 
   private async fetchStatic(cleanUri: string): Promise<Uint8Array | null> {
     const base = this.options.staticBaseUrl!;
-    const targetUrl = new URL(cleanUri, base.endsWith('/') ? base : `${base}/`).toString();
+    const baseWithSlash = base.endsWith('/') ? base : `${base}/`;
+    const resolvedBase =
+      typeof globalThis.location?.href === 'string'
+        ? new URL(baseWithSlash, globalThis.location.href).toString()
+        : baseWithSlash;
+    const targetUrl = new URL(cleanUri, resolvedBase).toString();
     const response = await this.fetchImpl(targetUrl);
     if (response.status === 404) {
       return null;

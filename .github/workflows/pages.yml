@@ -52,6 +52,8 @@ jobs:
           cp examples/cesium-demo/phase3.html _site/phase3.html
           cp examples/cesium-demo/playground.html _site/playground.html
           cp examples/cesium-demo/compat.html _site/compat.html
+          cp examples/cesium-demo/mvt-demo.html _site/mvt-demo.html
+          cp examples/cesium-demo/sensors.html _site/sensors.html
           # Datasets are NOT emitted here anymore: the Paris PMTiles
           # archives (examples/pmtiles_demo/, ~726 MB), the two Paris COGs
           # (~91 MB) and the demo COG fixtures live in the public R2 bucket

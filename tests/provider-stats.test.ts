@@ -247,7 +247,12 @@ describe('PMTilesTerrainProvider.getStats()', () => {
       metadata: { 'layer.json': { format: 'quantized-mesh-1.0', scheme: 'tms' } },
     });
     const source = new ShardedPMTilesSource(
-      { url: 'https://cdn.example/terrain.pmtiles', tileFormat: 'terrain', tileCacheSize: 0 },
+      {
+        url: 'https://cdn.example/terrain.pmtiles',
+        tileFormat: 'terrain',
+        yScheme: 'xyz',
+        tileCacheSize: 0,
+      },
       { fetchImpl: rangeFetchMock(archiveBytes) as unknown as typeof fetch },
     );
     const provider = new PMTilesTerrainProvider({
@@ -285,7 +290,12 @@ describe('PMTilesTerrainProvider.getStats()', () => {
     expect(controller.maximumLevel).toBe(0);
 
     const source = new ShardedPMTilesSource(
-      { url: 'https://cdn.example/terrain.pmtiles', tileFormat: 'terrain', tileCacheSize: 0 },
+      {
+        url: 'https://cdn.example/terrain.pmtiles',
+        tileFormat: 'terrain',
+        yScheme: 'xyz',
+        tileCacheSize: 0,
+      },
       { fetchImpl: rangeFetchMock(archiveBytes) as unknown as typeof fetch },
     );
     const provider = new PMTilesTerrainProvider({

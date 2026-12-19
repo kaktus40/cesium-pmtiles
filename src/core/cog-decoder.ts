@@ -303,6 +303,24 @@ export async function readCogMetadata(
     if (Number.isFinite(parsed)) noDataValue = parsed;
   }
 
+  // GDAL_METADATA (42112, ASCII XML): optional STATISTICS_MINIMUM / STATISTICS_MAXIMUM.
+  let statisticsMin: number | undefined;
+  let statisticsMax: number | undefined;
+  const gdalMetaEntry = findIfdEntry(entries, 42112);
+  if (gdalMetaEntry && gdalMetaEntry.count > 0 && gdalMetaEntry.count <= 262144) {
+    const gdalMetaBytes =
+      gdalMetaEntry.count <= inlineSize
+        ? (gdalMetaEntry.valueBytes ?? new Uint8Array(inlineSize)).subarray(0, gdalMetaEntry.count)
+        : await readBytes(gdalMetaEntry.valueOffset, gdalMetaEntry.count);
+    const xml = new TextDecoder().decode(gdalMetaBytes);
+    const minMatch = /<MDI\s+key=["']STATISTICS_MINIMUM["'][^>]*>([^<]+)<\/MDI>/i.exec(xml);
+    const maxMatch = /<MDI\s+key=["']STATISTICS_MAXIMUM["'][^>]*>([^<]+)<\/MDI>/i.exec(xml);
+    const minParsed = minMatch ? Number.parseFloat(minMatch[1]!.trim()) : Number.NaN;
+    const maxParsed = maxMatch ? Number.parseFloat(maxMatch[1]!.trim()) : Number.NaN;
+    if (Number.isFinite(minParsed)) statisticsMin = minParsed;
+    if (Number.isFinite(maxParsed)) statisticsMax = maxParsed;
+  }
+
   // Georeferencing from the main IFD: pixel scale (33550) + tiepoint (33922).
   const scaleValues = await valuesOf(entries, 33550);
   const pixelScale =
@@ -335,6 +353,8 @@ export async function readCogMetadata(
     sampleFormat: main.sampleFormat,
     predictor: main.predictor,
     ...(noDataValue !== undefined ? { noDataValue } : {}),
+    ...(statisticsMin !== undefined ? { statisticsMin } : {}),
+    ...(statisticsMax !== undefined ? { statisticsMax } : {}),
     tileWidth: main.tileWidth,
     tileLength: main.tileLength,
     tileOffsets: main.tileOffsets,

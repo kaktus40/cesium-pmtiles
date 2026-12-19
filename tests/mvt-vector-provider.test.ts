@@ -127,6 +127,7 @@ describe('decodeMvtTile & PMTilesVectorImageryProvider', () => {
     const fakeCesium = {
       WebMercatorTilingScheme: class {
         rectangle = { west: -1, south: -1, east: 1, north: 1 };
+        tileXYToRectangle = () => ({ west: 0, south: 0, east: 1, north: 1 });
       },
       Credit: class {
         constructor(public text: string) {}
@@ -178,5 +179,28 @@ describe('decodeMvtTile & PMTilesVectorImageryProvider', () => {
     expect(ctxCalls).toEqual(['clearRect']);
     expect(provider.getStats().requests).toBe(2);
     expect(provider.getStats().failures).toBe(0);
+
+    // Repeat request hits the decoded-layer LRU cache (no extra source.getTile call).
+    const callsBefore = (mockSource.getTile as ReturnType<typeof vi.fn>).mock.calls.length;
+    await provider.requestImage(2074, 1409, 12);
+    expect((mockSource.getTile as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsBefore);
+    expect(provider.getStats().cacheHits).toBe(1);
+
+    // pickFeatures hits the point (100, 200) and polygon (10,10)-(30,10)-(30,30) in [0..4096].
+    // Tile rectangle is [0..1] x [0..1]; u = x/4096, v = y/4096 -> lon = u, lat = 1 - v.
+    const pickedPoint = await provider.pickFeatures(2074, 1409, 12, 100 / 4096, 1 - 200 / 4096);
+    expect(pickedPoint).toBeDefined();
+    expect(pickedPoint!.length).toBe(1);
+    expect(pickedPoint![0]!.name).toBe('Paris');
+    expect(pickedPoint![0]!.data).toMatchObject({ layer: 'places', name: 'Paris' });
+
+    const pickedPoly = await provider.pickFeatures(2074, 1409, 12, 25 / 4096, 1 - 15 / 4096);
+    expect(pickedPoly).toBeDefined();
+    expect(pickedPoly!.length).toBe(1);
+    expect(pickedPoly![0]!.data).toMatchObject({ layer: 'places', id: 2 });
+
+    // Outside any feature (center u=0.5, v=0.5).
+    const missPick = await provider.pickFeatures(2074, 1409, 12, 0.5, 0.5);
+    expect(missPick).toBeUndefined();
   });
 });

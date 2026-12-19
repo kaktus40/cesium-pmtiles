@@ -39,7 +39,7 @@ export interface PMTilesRegistryEntry {
  */
 export type PMTilesRegistry = Map<string, PMTilesRegistryEntry | ShardedPMTilesSource>;
 
-const TILE_REGEX = /^(\d+)\/(\d+)\/(\d+)\.(terrain|webp|png|jpe?g|glb|pbf|mvt)$/i;
+const TILE_REGEX = /^(\d+)\/(\d+)\/(\d+)\.(terrain|webp|png|jpe?g|glb|gltf|ktx2|spz|bin|pbf|mvt)$/i;
 
 /** Maximum decompressed tile bodies cached per hook installation. */
 const DECOMPRESSED_CACHE_SIZE = 128;
@@ -123,7 +123,10 @@ async function resolveResource(
     }
 
     let bytes: Uint8Array = new Uint8Array(tile.data);
-    if ((ext === 'terrain' || ext === 'glb') && (tile.isGzipped || isGzipBytes(bytes))) {
+    if (
+      (ext === 'terrain' || ext === 'glb' || ext === 'gltf' || ext === 'bin') &&
+      (tile.isGzipped || isGzipBytes(bytes))
+    ) {
       if (decompressedCache) {
         const decompressed = await decompressedCache.getOrLoad(
           `${alias}:${resourcePath}`,

@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { isOpfsSupported, OpfsRangeCache, RangeFetcher } from '../src/core';
+import {
+  isOpfsSupported,
+  OpfsRangeCache,
+  RangeFetcher,
+  ShardedPMTilesSource,
+  TileType,
+  zxyToTileId,
+} from '../src/core';
+import { buildPMTilesBuffer } from './helpers/pmtiles-builder';
 
 /** Build an in-memory mock `FileSystemDirectoryHandle` tree for OPFS tests. */
 function createMockOpfsRoot() {
@@ -156,5 +164,85 @@ describe('OpfsRangeCache', () => {
 
   it('reports OPFS support as boolean in current runtime', () => {
     expect(typeof isOpfsSupported()).toBe('boolean');
+  });
+
+  it('wires persistentCache on ShardedPMTilesSource and invalidates tiles when ETag changes', async () => {
+    const { rootHandle } = createMockOpfsRoot();
+    const cache = new OpfsRangeCache({ getDirectory: async () => rootHandle });
+
+    const tileV1 = new Uint8Array([1, 2, 3, 4]);
+    const tileV2 = new Uint8Array([5, 6, 7, 8]);
+    let currentArchive = buildPMTilesBuffer({
+      tiles: [{ tileId: zxyToTileId(1, 0, 0), data: tileV1 }],
+      tileType: TileType.Png,
+    });
+    let currentEtag = '"v1"';
+
+    const mockFetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const range = (init?.headers as Record<string, string>)?.Range ?? '';
+      const [, s, e] = /bytes=(\d+)-(\d+)/.exec(range)!;
+      const start = Number(s);
+      const end = Math.min(Number(e), currentArchive.byteLength - 1);
+      return new Response(currentArchive.slice(start, end + 1), {
+        status: 206,
+        headers: {
+          'Content-Range': `bytes ${start}-${end}/${currentArchive.byteLength}`,
+          ETag: currentEtag,
+        },
+      });
+    });
+
+    // 1. Cold session: fetches header (1) + tile (1) = 2 HTTP calls.
+    const s1 = new ShardedPMTilesSource(
+      {
+        url: 'https://cdn.example/img.pmtiles',
+        tileFormat: 'png',
+        yScheme: 'xyz',
+        tileCacheSize: 0,
+        persistentCache: cache,
+      },
+      { fetchImpl: mockFetch as unknown as typeof fetch },
+    );
+    const res1 = await s1.getTile(1, 0, 0, 'xyz');
+    expect(new Uint8Array(res1!.data)).toEqual(tileV1);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+
+    await new Promise((r) => setTimeout(r, 20));
+
+    // 2. Warm reload with same ETag: validates header (1 HTTP call), serves tile from OPFS (0 extra calls).
+    const s2 = new ShardedPMTilesSource(
+      {
+        url: 'https://cdn.example/img.pmtiles',
+        tileFormat: 'png',
+        yScheme: 'xyz',
+        tileCacheSize: 0,
+        persistentCache: cache,
+      },
+      { fetchImpl: mockFetch as unknown as typeof fetch },
+    );
+    const res2 = await s2.getTile(1, 0, 0, 'xyz');
+    expect(new Uint8Array(res2!.data)).toEqual(tileV1);
+    expect(mockFetch).toHaveBeenCalledTimes(3); // +1 header validation only
+
+    // 3. Server updates archive in-place with new ETag: header sees "v2", misses "v1" OPFS entry, fetches v2.
+    currentArchive = buildPMTilesBuffer({
+      tiles: [{ tileId: zxyToTileId(1, 0, 0), data: tileV2 }],
+      tileType: TileType.Png,
+    });
+    currentEtag = '"v2"';
+
+    const s3 = new ShardedPMTilesSource(
+      {
+        url: 'https://cdn.example/img.pmtiles',
+        tileFormat: 'png',
+        yScheme: 'xyz',
+        tileCacheSize: 0,
+        persistentCache: cache,
+      },
+      { fetchImpl: mockFetch as unknown as typeof fetch },
+    );
+    const res3 = await s3.getTile(1, 0, 0, 'xyz');
+    expect(new Uint8Array(res3!.data)).toEqual(tileV2);
+    expect(mockFetch).toHaveBeenCalledTimes(5); // +1 header +1 updated tile
   });
 });

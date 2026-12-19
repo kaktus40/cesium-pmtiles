@@ -7,6 +7,8 @@
  * `YScheme` discriminates XYZ (`y` from the north) from TMS (`y` from the
  * south) tile addressing.
  */
+import type { OpfsRangeCacheOptions, PersistentRangeCache } from './opfs-cache';
+
 export const enum Compression {
   Unknown = 0,
   None = 1,
@@ -163,12 +165,10 @@ export interface RangeFetchOptions {
   coalesceMs?: number;
   /** Maximum merged byte size for a coalesced request (default 64 KiB). */
   maxCoalescedBytes?: number;
-  /**
-   * HTTP `Priority` hint for the underlying `fetch()` call.
-   * `'high'` for tiles in the current viewport, `'low'` for speculative
-   * prefetches, `'auto'` to let the browser decide (default).
-   */
+  /** HTTP `Priority` hint for the underlying `fetch()` call. */
   priority?: 'high' | 'low' | 'auto';
+  /** Bypass `persistentCache` for this read (used for initial header/ETag validation). */
+  skipPersistentCache?: boolean;
 }
 
 /**
@@ -224,4 +224,37 @@ export interface DatasetConfig {
   sqliteAdapter?: SqliteRangeAdapter;
   /** Custom gzip decompressor fallback if `DecompressionStream` is unavailable. */
   decompressGzip?: DecompressFn;
+  /**
+   * Optional OPFS persistent byte-range cache (or custom `PersistentRangeCache`).
+   * Pass `true` or {@link OpfsRangeCacheOptions} to enable automatic OPFS caching
+   * when supported by the runtime (silently ignored when OPFS is unavailable).
+   */
+  persistentCache?: boolean | OpfsRangeCacheOptions | PersistentRangeCache;
+  /** Static or dynamic HTTP headers (e.g. `Authorization: Bearer ...`) for protected archives. */
+  headers?: RangeAuthOptions['headers'];
+  /** Optional URL signer/rewriter (e.g. S3/R2 presigned URLs) called before each fetch. */
+  signUrl?: RangeAuthOptions['signUrl'];
+  /** Optional `401`/`403` handler; return `true` after refreshing credentials to retry once. */
+  onUnauthorized?: RangeAuthOptions['onUnauthorized'];
+}
+
+/** Context passed to {@link RangeAuthOptions.onUnauthorized} on 401/403 responses. */
+export interface UnauthorizedContext {
+  url: string;
+  status: 401 | 403;
+  attempt: number;
+}
+
+/** Optional authentication, custom header, and presigned-URL hooks for HTTP fetches. */
+export interface RangeAuthOptions {
+  /** Static or dynamic headers merged into every outgoing HTTP request (`Range` / `If-Match` take precedence). */
+  headers?: Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>);
+  /** Transform or re-sign a request URL (e.g. S3/R2 presigned URL) immediately before `fetch()`. */
+  signUrl?: (url: string) => string | Promise<string>;
+  /**
+   * Called when the server responds with `401` or `403`.
+   * Return `true` after refreshing credentials/URLs to retry the request once;
+   * returning `false` (or throwing) surfaces the `HttpStatusError`.
+   */
+  onUnauthorized?: (context: UnauthorizedContext) => boolean | Promise<boolean>;
 }

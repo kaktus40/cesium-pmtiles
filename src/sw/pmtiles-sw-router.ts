@@ -39,6 +39,7 @@
 // PMTiles-only consumers never ship it (see `src/entries/pmtiles.ts`).
 import { toStandaloneArrayBuffer } from '../core/array-buffer';
 import { decompressGzip, isGzipBytes } from '../core/gzip';
+import type { OpfsRangeCacheOptions, PersistentRangeCache } from '../core/opfs-cache';
 import { PromiseLruCache } from '../core/promise-lru-cache';
 import { ShardedPMTilesSource } from '../core/sharded-source';
 import { DatasetConfig, TileFormat, YScheme } from '../core/types';
@@ -98,9 +99,11 @@ export interface PMTilesSwOptions {
    * set `0` to restore pure arrival-order behaviour.
    */
   maxConcurrentRequests?: number;
+  /** Default OPFS persistent byte-range cache applied to datasets unless overridden per-dataset. */
+  persistentCache?: boolean | OpfsRangeCacheOptions | PersistentRangeCache;
 }
 
-const TILE_REGEX = /^(\d+)\/(\d+)\/(\d+)\.(terrain|webp|png|jpe?g|glb|pbf|mvt)$/i;
+const TILE_REGEX = /^(\d+)\/(\d+)\/(\d+)\.(terrain|webp|png|jpe?g|glb|gltf|ktx2|spz|bin|pbf|mvt)$/i;
 
 const CONTENT_TYPES: Record<string, string> = {
   terrain: 'application/vnd.quantized-mesh',
@@ -109,6 +112,10 @@ const CONTENT_TYPES: Record<string, string> = {
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   glb: 'model/gltf-binary',
+  gltf: 'model/gltf+json',
+  ktx2: 'image/ktx2',
+  spz: 'application/octet-stream',
+  bin: 'application/octet-stream',
   pbf: 'application/vnd.mapbox-vector-tile',
   mvt: 'application/vnd.mapbox-vector-tile',
 };
@@ -144,7 +151,10 @@ export function classifySwRequestPriority(resourcePath: string): SwRequestPriori
   const tileMatch = TILE_REGEX.exec(resourcePath);
   if (!tileMatch) return { tier: 0, level: 0 };
   const ext = tileMatch[4]!.toLowerCase();
-  const tier = ext === 'terrain' || ext === 'glb' ? 1 : 2;
+  const tier =
+    ext === 'terrain' || ext === 'glb' || ext === 'gltf' || ext === 'ktx2' || ext === 'spz' || ext === 'bin'
+      ? 1
+      : 2;
   return { tier, level: Number(tileMatch[1]) };
 }
 
@@ -188,6 +198,7 @@ export class PMTilesSwRouter {
   private readonly productionQueue: QueuedProduction[] = [];
   /** Monotonic arrival counter making the queue tie-break stable (FIFO). */
   private productionSeq = 0;
+  private readonly defaultPersistentCache?: DatasetConfig['persistentCache'];
 
   constructor(options: PMTilesSwOptions = {}) {
     this.prefix = options.prefix ?? '/__pmtiles__/';
@@ -202,6 +213,7 @@ export class PMTilesSwRouter {
       0,
       Math.floor(options.maxConcurrentRequests ?? 16) || 0,
     );
+    this.defaultPersistentCache = options.persistentCache;
     if (options.datasets) {
       this.registerDatasets(options.datasets);
     }
@@ -221,8 +233,12 @@ export class PMTilesSwRouter {
 
   registerDatasets(datasets: Record<string, SwDatasetConfig>): void {
     for (const [alias, config] of Object.entries(datasets)) {
+      const effectiveConfig: SwDatasetConfig =
+        config.persistentCache === undefined && this.defaultPersistentCache !== undefined
+          ? { ...config, persistentCache: this.defaultPersistentCache }
+          : config;
       this.sources.set(alias, {
-        source: new ShardedPMTilesSource(config, { fetchImpl: this.fetchImpl }),
+        source: new ShardedPMTilesSource(effectiveConfig, { fetchImpl: this.fetchImpl }),
         requestYScheme: config.requestYScheme,
       });
       // A re-registered alias serves a fresh source: drop its cached
@@ -369,7 +385,10 @@ export class PMTilesSwRouter {
       }
 
       let bodyData: Uint8Array = new Uint8Array(tile.data);
-      if ((ext === 'terrain' || ext === 'glb') && (tile.isGzipped || isGzipBytes(bodyData))) {
+      if (
+        (ext === 'terrain' || ext === 'glb' || ext === 'gltf' || ext === 'bin') &&
+        (tile.isGzipped || isGzipBytes(bodyData))
+      ) {
         // Keep using the decompressed-body cache for the fallback path
         // (fullResponseCacheSize = 0); when fullResponseCache is on, the
         // final result is cached anyway so this is a no-op hit.

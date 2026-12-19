@@ -419,10 +419,16 @@ export class PMTilesArchive {
   }
 
   private async loadHeaderAndRoot(): Promise<void> {
-    const initialRes = await this.trackedFetchRange(
+    const initialRes = await this.fetcher.fetchRange(
+      this.url,
       0n,
       INITIAL_RANGE_BYTES - 1n,
+      { skipPersistentCache: true },
     );
+    if (initialRes) {
+      this.stats.rangeRequests++;
+      this.stats.bytesTransferred += initialRes.data.byteLength;
+    }
     if (!initialRes) {
       throw new Error(`PMTiles archive not found: ${this.url}`);
     }

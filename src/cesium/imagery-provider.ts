@@ -137,16 +137,20 @@ export class PMTilesImageryProvider {
   private readonly requestYScheme: YScheme;
   /** Configured `maximumLevel` ceiling the adaptive cap can never exceed. */
   private readonly configuredMaximumLevel: number;
-  private emptyTilePromise?: Promise<ImageBitmap>;
   private readonly prefetchNeighbors: boolean;
   /** Pan-direction tracker: favours prefetch along the movement direction. */
   private readonly panTracker = new PanDirectionTracker();
   /**
-   * Decoded bitmaps by `${level}/${x}/${y}` request coordinates.
-   * Absences (`undefined`) and failures self-evict; evicted bitmaps are
-   * `close()`d via the cache's `onEvict` hook.
+   * Encoded tile payloads (`data` + `mime`) by `${level}/${x}/${y}` request
+   * coordinates. Caching encoded bytes instead of single-use `ImageBitmap`s
+   * ensures each `requestImage` caller (e.g. both Globe and `ModelPrimitiveImagery`
+   * draping) receives a fresh, un-detached `ImageBitmap` — CesiumJS closes/detaches
+   * `ImageBitmap` instances after `texImage2D`.
    */
-  private readonly bitmapCache: PromiseLruCache<ImageBitmap | undefined>;
+  private readonly bitmapCache: PromiseLruCache<{ data: ArrayBuffer; mime: string } | undefined>;
+  /** Shared 1×1 transparent ImageData returned synchronously on missing tiles. */
+  private readonly emptyTileImageData =
+    typeof ImageData !== 'undefined' ? new ImageData(1, 1) : undefined;
   /** Observability counters (see `core/provider-stats.ts`); read via {@link getStats}. */
   private readonly _stats = new ProviderStatsCollector();
 
@@ -167,14 +171,10 @@ export class PMTilesImageryProvider {
     this.credit = options.credit ? new Cesium.Credit(options.credit) : undefined;
     this.errorEvent = new Cesium.Event();
     this.requestYScheme = options.requestYScheme ?? 'xyz';
-    this.bitmapCache = new PromiseLruCache<ImageBitmap | undefined>(
+    this.bitmapCache = new PromiseLruCache<{ data: ArrayBuffer; mime: string } | undefined>(
       Math.max(0, options.tileCacheMaxEntries ?? 96),
       {
-        isCacheable: (bitmap) => bitmap !== undefined,
-        // Release the decoded buffer once settled; Cesium uploads a
-        // bitmap promptly after `requestImage` resolves, so by the
-        // time a later tile evicts this entry the upload is done.
-        onEvict: (bitmap) => PMTilesImageryProvider.closeBitmap(bitmap),
+        isCacheable: (entry) => entry !== undefined,
       },
     );
     this.prefetchNeighbors = options.prefetchNeighbors ?? false;
@@ -206,32 +206,19 @@ export class PMTilesImageryProvider {
     return [];
   }
 
-  /** Close a decoded bitmap when it exposes the standard `close()` release. */
-  private static closeBitmap(bitmap: ImageBitmap | undefined): void {
-    try {
-      (bitmap as ImageBitmap | undefined)?.close?.();
-    } catch {
-      // Already closed / foreign bitmap: releasing is best-effort.
-    }
-  }
-
   /**
-   * Fetch + decode one tile through the decoded-bitmap cache.
+   * Fetch one tile's encoded bytes through the LRU cache.
    * Returns `undefined` when the archive has no such tile.
    */
-  private loadDecodedTile(
+  private loadEncodedTile(
     x: number,
     y: number,
     level: number,
-  ): Promise<ImageBitmap | undefined> {
+  ): Promise<{ data: ArrayBuffer; mime: string } | undefined> {
     const key = `${level}/${x}/${y}`;
-    // Stats: an existing entry (settled or in-flight — concurrent
-    // callers coalesce onto it) is a hit, a new fetch/decode a miss.
-    // Prefetch warmings flow through here too and are counted alike;
-    // `requests` (in `requestImage`) counts Cesium calls only.
     if (this.bitmapCache.get(key)) this._stats.recordCacheHit();
     else this._stats.recordCacheMiss();
-    const load = async (): Promise<ImageBitmap | undefined> => {
+    const load = async (): Promise<{ data: ArrayBuffer; mime: string } | undefined> => {
       const tile = await this.source.getTile(level, x, y, this.requestYScheme);
       if (!tile) return undefined;
       const mime =
@@ -240,11 +227,8 @@ export class PMTilesImageryProvider {
           : tile.tileType === 3
             ? 'image/jpeg'
             : 'image/png';
-      const blob = new Blob([tile.data], { type: mime });
-      return createImageBitmap(blob);
+      return { data: tile.data, mime };
     };
-    // Only the actual fetch+decode is timed (cache hits reuse the
-    // loader's promise, so revisits are never re-observed).
     const aq = this.adaptiveQuality;
     return this.bitmapCache.getOrLoad(key, async () => {
       if (!aq) return load();
@@ -256,6 +240,27 @@ export class PMTilesImageryProvider {
     });
   }
 
+  /**
+   * Fetch + decode one tile into a fresh `ImageBitmap`.
+   * Returns `undefined` when the archive has no such tile.
+   */
+  private async loadDecodedTile(
+    x: number,
+    y: number,
+    level: number,
+  ): Promise<ImageBitmap | undefined> {
+    const entry = await this.loadEncodedTile(x, y, level);
+    if (!entry) return undefined;
+    const blob = new Blob([entry.data], { type: entry.mime });
+    // CesiumJS WebGL textures expect flipY=true on imagery uploads, and
+    // WebGL texImage2D ignores UNPACK_FLIP_Y_WEBGL for ImageBitmap sources
+    // (matching Cesium's own ImageryProvider.loadImage -> Resource.fetchImage).
+    return createImageBitmap(blob, {
+      imageOrientation: 'flipY',
+      premultiplyAlpha: 'none',
+    });
+  }
+
   /** Warm the four same-level neighbours of a served tile (opt-in). */
   private scheduleNeighborPrefetch(x: number, y: number, level: number): void {
     if (!this.prefetchNeighbors) return;
@@ -263,10 +268,10 @@ export class PMTilesImageryProvider {
     this.panTracker.observe(x, y, level);
     const bounds = tileGridBounds(this.tilingScheme, level, 'web-mercator');
     const coords = directionalNeighborCoords(x, y, level, bounds, this.panTracker.direction());
-    scheduleTilePrefetch(coords, (px, py, plevel) => this.loadDecodedTile(px, py, plevel));
+    scheduleTilePrefetch(coords, (px, py, plevel) => this.loadEncodedTile(px, py, plevel));
   }
 
-  async requestImage(x: number, y: number, level: number): Promise<ImageBitmap | undefined> {
+  async requestImage(x: number, y: number, level: number): Promise<ImageBitmap | ImageData | undefined> {
     this._stats.recordRequest();
     // Adaptive quality: requests deeper than the current cap are
     // served from the capped ancestor tile (Cesium upscales it over
@@ -290,11 +295,7 @@ export class PMTilesImageryProvider {
       throw err;
     }
     if (!bitmap) {
-      if (typeof ImageData !== 'undefined' && typeof createImageBitmap === 'function') {
-        this.emptyTilePromise ??= createImageBitmap(new ImageData(1, 1));
-        return this.emptyTilePromise;
-      }
-      return undefined;
+      return this.emptyTileImageData;
     }
     this.scheduleNeighborPrefetch(x, y, level);
     return bitmap;
@@ -316,8 +317,6 @@ export class PMTilesImageryProvider {
    * used afterwards (Cesium holds no reference to it once removed).
    */
   dispose(): void {
-    // `clear()` notifies `onEvict`, closing every bitmap as it settles.
     this.bitmapCache.clear();
-    this.emptyTilePromise = undefined;
   }
 }

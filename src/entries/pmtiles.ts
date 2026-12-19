@@ -34,6 +34,7 @@ export * from '../cesium/resource-hook';
 export * from '../cesium/quantized-mesh';
 export * from '../cesium/building-style';
 export * from '../cesium/offline-viewer';
+export * from '../cesium/elevation-grid';
 export * from '../cesium/tile-prefetch';
 export {
   classifySwRequestPriority,

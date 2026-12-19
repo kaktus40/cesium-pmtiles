@@ -87,6 +87,7 @@ import {
   CogOverview,
   DecodedFloatTile,
   DecodedSamplesTile,
+  DemRenderOptions,
   SampleFormat,
   TiffMetadata,
 } from './cog-types';
@@ -133,6 +134,8 @@ export interface CogWorkerComposeParams {
   outputHeight: number;
   /** Stretch ceiling for >8-bit samples (see `sampleToByte`). */
   uint16StretchMax: number;
+  /** Optional single-band DEM visualization (`colormap` / `hillshade`). */
+  demRender?: DemRenderOptions;
   /**
    * Also return copies of the decoded internal sample tiles used by
    * the compose (item 3), so the caller can persist them via its
@@ -270,6 +273,7 @@ export interface CogWorkerDecodeRequest {
   outputHeight?: number;
   /** Stretch ceiling for >8-bit samples (`rgba` jobs only). */
   uint16StretchMax?: number;
+  demRender?: DemRenderOptions;
   /**
    * Request an `ImageBitmap` reply (`rgba` jobs only, IMPROVEMENTS 2.1).
    * Workers without `OffscreenCanvas.transferToImageBitmap` ignore it
@@ -705,6 +709,7 @@ export class CogWorkerDecoder implements CogWorkerDecoderLike {
     const rgba = new Uint8ClampedArray(response.data as ArrayBuffer);
     const bitmap = await createImageBitmap(
       new ImageData(rgba.slice(), params.outputWidth, params.outputHeight),
+      { imageOrientation: 'flipY', premultiplyAlpha: 'none' },
     );
     const samples = this.decodeReturnedSamples(response, params);
     return { bitmap, rgba, ...(samples ? { samples } : {}) };
@@ -743,6 +748,7 @@ export class CogWorkerDecoder implements CogWorkerDecoderLike {
         outputWidth: params.outputWidth,
         outputHeight: params.outputHeight,
         uint16StretchMax: params.uint16StretchMax,
+        ...(params.demRender ? { demRender: params.demRender } : {}),
         ...(preferBitmap ? { preferBitmap: true } : {}),
         ...(params.returnSamples ? { returnSamples: true } : {}),
       },

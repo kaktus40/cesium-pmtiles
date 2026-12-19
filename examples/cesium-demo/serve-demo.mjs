@@ -51,7 +51,9 @@ function resolveFilePath(urlPath) {
     urlPath === '/cog.html' ||
     urlPath === '/phase3.html' ||
     urlPath === '/playground.html' ||
-    urlPath === '/compat.html'
+    urlPath === '/compat.html' ||
+    urlPath === '/mvt-demo.html' ||
+    urlPath === '/sensors.html'
   ) {
     // Cesium viewer itself plus the three phase host pages embedding it:
     // paris.html (Phase 1 — Paris PMTiles, Mode A/B tabs), cog.html
@@ -92,7 +94,7 @@ const server = createServer(async (req, res) => {
 
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Range, If-None-Match, If-Modified-Since, If-Match');
+  res.setHeader('Access-Control-Allow-Headers', 'Range, If-None-Match, If-Modified-Since, If-Match, Authorization');
   res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges, ETag');
   res.setHeader('Accept-Ranges', 'bytes');
 
@@ -102,11 +104,21 @@ const server = createServer(async (req, res) => {
     return;
   }
 
+  let effectivePath = urlPath;
+  if (urlPath.startsWith('/__auth__/')) {
+    if (req.headers.authorization !== 'Bearer demo-token') {
+      res.writeHead(401, { 'Content-Type': 'text/plain' });
+      res.end('Unauthorized');
+      return;
+    }
+    effectivePath = '/data/' + urlPath.slice('/__auth__/'.length);
+  }
+
   // NOTE: deliberately no proxy endpoint. The demo must run unchanged on
   // static hosting (GitHub Pages), so COGs are always fetched by the browser
   // directly from their origin — shipped examples therefore only use
   // CORS-enabled buckets (Sentinel-2) or same-origin files.
-  const filePath = resolveFilePath(urlPath);
+  const filePath = resolveFilePath(effectivePath);
   if (!filePath) {
     res.writeHead(404);
     res.end('Not Found');

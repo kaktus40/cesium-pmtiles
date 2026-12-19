@@ -14,13 +14,15 @@
  *   (or an injected `canvasFactory` for tests/custom renderers).
  */
 import { decompressGzip, isGzipBytes } from '../core/gzip';
-import { decodeMvtTile, MvtLayer } from '../core/mvt-decoder';
+import { decodeMvtTile, MvtFeature, MvtLayer, MvtPoint } from '../core/mvt-decoder';
+import { PromiseLruCache } from '../core/promise-lru-cache';
 import { ProviderStatsCollector, ProviderStatsReport } from '../core/provider-stats';
 import { ShardedPMTilesSource } from '../core/sharded-source';
 import { YScheme } from '../core/types';
 import type {
   Credit,
   Event as CesiumEvent,
+  ImageryLayerFeatureInfo,
   Rectangle,
   TilingScheme,
 } from 'cesium';
@@ -75,6 +77,8 @@ export interface PMTilesVectorImageryProviderOptions {
   layerStyles?: Record<string, MvtLayerStyle>;
   /** Custom canvas factory (useful in tests or headless environments). */
   canvasFactory?: (width: number, height: number) => VectorCanvasLike;
+  /** Maximum decoded MVT tiles kept in the LRU cache (default: `96`; `0` disables). */
+  tileCacheMaxEntries?: number;
 }
 
 const DEFAULT_LAYER_STYLE: Required<Omit<MvtLayerStyle, 'textField'>> = {
@@ -218,10 +222,13 @@ export class PMTilesVectorImageryProvider {
   private readonly defaultStyle: MvtLayerStyle;
   private readonly layerStyles: Record<string, MvtLayerStyle>;
   private readonly createCanvas: (width: number, height: number) => VectorCanvasLike;
+  private readonly Cesium: typeof import('cesium');
+  private readonly layerCache: PromiseLruCache<MvtLayer[] | null>;
   private readonly stats = new ProviderStatsCollector();
 
   constructor(options: PMTilesVectorImageryProviderOptions) {
     const Cesium = options.cesium;
+    this.Cesium = Cesium;
     this.source = options.source;
     this.tilingScheme = options.tilingScheme ?? new Cesium.WebMercatorTilingScheme();
     this.tileWidth = options.tileWidth ?? 256;
@@ -236,6 +243,10 @@ export class PMTilesVectorImageryProvider {
     this.defaultStyle = options.defaultStyle ?? {};
     this.layerStyles = options.layerStyles ?? {};
     this.createCanvas = options.canvasFactory ?? defaultCreateCanvas;
+    this.layerCache = new PromiseLruCache<MvtLayer[] | null>(
+      Math.max(0, options.tileCacheMaxEntries ?? 96),
+      { isCacheable: (layers) => layers !== null },
+    );
 
     this.readyPromise = this.source.init().then(() => true);
   }
@@ -252,6 +263,25 @@ export class PMTilesVectorImageryProvider {
     };
   }
 
+  /** Fetch, decompress, and decode MVT layers for `(x, y, level)` through the LRU cache. */
+  private loadDecodedLayers(x: number, y: number, level: number): Promise<MvtLayer[] | null> {
+    const key = `${level}/${x}/${y}`;
+    if (this.layerCache.get(key)) this.stats.recordCacheHit();
+    else this.stats.recordCacheMiss();
+
+    return this.layerCache.getOrLoad(key, async () => {
+      const tile = await this.source.getTile(level, x, y, this.requestYScheme);
+      if (!tile) return null;
+      let bytes = new Uint8Array(tile.data);
+      if (tile.isGzipped || isGzipBytes(bytes)) {
+        bytes = new Uint8Array(
+          await decompressGzip(bytes, this.source.config.decompressGzip),
+        );
+      }
+      return decodeMvtTile(bytes);
+    });
+  }
+
   /**
    * Fetch, decode, and rasterize one MVT tile into a 2D canvas.
    */
@@ -262,28 +292,20 @@ export class PMTilesVectorImageryProvider {
   ): Promise<VectorCanvasLike | undefined> {
     this.stats.recordRequest();
     try {
-      const tile = await this.source.getTile(level, x, y, this.requestYScheme);
+      const layers = await this.loadDecodedLayers(x, y, level);
       const canvas = this.createCanvas(this.tileWidth, this.tileHeight);
       const ctx = canvas.getContext('2d') as
         | CanvasRenderingContext2D
         | OffscreenCanvasRenderingContext2D
         | null;
 
-      if (!tile) {
+      if (!layers) {
         if (ctx) {
           ctx.clearRect(0, 0, this.tileWidth, this.tileHeight);
         }
         return canvas;
       }
 
-      let bytes = new Uint8Array(tile.data);
-      if (tile.isGzipped || isGzipBytes(bytes)) {
-        bytes = new Uint8Array(
-          await decompressGzip(bytes, this.source.config.decompressGzip),
-        );
-      }
-
-      const layers = decodeMvtTile(bytes);
       if (ctx) {
         drawMvtLayers(
           ctx,
@@ -301,4 +323,155 @@ export class PMTilesVectorImageryProvider {
       throw err;
     }
   }
+
+  /**
+   * Pick vector features at `(longitude, latitude)` (radians) inside tile `(x, y, level)`.
+   */
+  async pickFeatures(
+    x: number,
+    y: number,
+    level: number,
+    longitude: number,
+    latitude: number,
+  ): Promise<ImageryLayerFeatureInfo[] | undefined> {
+    const layers = await this.loadDecodedLayers(x, y, level);
+    if (!layers || layers.length === 0) return undefined;
+
+    const uv = this.lonLatToTileUv(x, y, level, longitude, latitude);
+    if (!uv) return undefined;
+
+    const matches: ImageryLayerFeatureInfo[] = [];
+    for (let li = layers.length - 1; li >= 0; li--) {
+      const layer = layers[li]!;
+      const style = { ...DEFAULT_LAYER_STYLE, ...this.defaultStyle, ...this.layerStyles[layer.name] };
+      if (!style.visible) continue;
+
+      const extent = layer.extent || 4096;
+      const px = uv.u * extent;
+      const py = uv.v * extent;
+      const tolerance = (Math.max(6, style.pointRadius + 2, style.lineWidth + 2) / this.tileWidth) * extent;
+
+      for (const feature of layer.features) {
+        if (!hitTestMvtFeature(feature, px, py, tolerance)) continue;
+        matches.push(this.buildFeatureInfo(layer.name, feature));
+      }
+    }
+    return matches.length > 0 ? matches : undefined;
+  }
+
+  private lonLatToTileUv(
+    x: number,
+    y: number,
+    level: number,
+    longitude: number,
+    latitude: number,
+  ): { u: number; v: number } | null {
+    const scheme = this.tilingScheme as unknown as {
+      tileXYToNativeRectangle?: (x: number, y: number, level: number) => Rectangle;
+      projection?: { project?: (carto: unknown) => { x: number; y: number } };
+    };
+    if (
+      typeof scheme.tileXYToNativeRectangle === 'function' &&
+      typeof scheme.projection?.project === 'function' &&
+      typeof this.Cesium.Cartographic === 'function'
+    ) {
+      const nativeRect = scheme.tileXYToNativeRectangle(x, y, level);
+      const projected = scheme.projection.project(new this.Cesium.Cartographic(longitude, latitude));
+      const w = nativeRect.east - nativeRect.west;
+      const h = nativeRect.north - nativeRect.south;
+      if (w <= 0 || h <= 0) return null;
+      return {
+        u: (projected.x - nativeRect.west) / w,
+        v: (nativeRect.north - projected.y) / h,
+      };
+    }
+
+    const rect = this.tilingScheme.tileXYToRectangle(x, y, level);
+    const w = rect.east - rect.west;
+    const h = rect.north - rect.south;
+    if (w <= 0 || h <= 0) return null;
+    return {
+      u: (longitude - rect.west) / w,
+      v: (rect.north - latitude) / h,
+    };
+  }
+
+  private buildFeatureInfo(layerName: string, feature: MvtFeature): ImageryLayerFeatureInfo {
+    const FeatureInfoCtor = (
+      this.Cesium as unknown as {
+        ImageryLayerFeatureInfo?: new () => ImageryLayerFeatureInfo;
+      }
+    ).ImageryLayerFeatureInfo;
+
+    const info: ImageryLayerFeatureInfo =
+      typeof FeatureInfoCtor === 'function'
+        ? new FeatureInfoCtor()
+        : ({} as ImageryLayerFeatureInfo);
+
+    const props = feature.properties;
+    const rawName = props.name ?? props.label ?? props.id ?? feature.id ?? layerName;
+    info.name = String(rawName);
+    info.data = { layer: layerName, ...(feature.id !== undefined ? { id: feature.id } : {}), ...props };
+    if (typeof info.configureDescriptionFromProperties === 'function') {
+      info.configureDescriptionFromProperties(props);
+    } else {
+      const entries = Object.entries(props);
+      info.description =
+        entries.length > 0
+          ? entries.map(([k, v]) => `${k}: ${String(v)}`).join('<br/>')
+          : layerName;
+    }
+    return info;
+  }
+}
+
+function pointToSegmentDistSq(px: number, py: number, a: MvtPoint, b: MvtPoint): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return (px - a.x) ** 2 + (py - a.y) ** 2;
+  const t = Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / lenSq));
+  const projX = a.x + t * dx;
+  const projY = a.y + t * dy;
+  return (px - projX) ** 2 + (py - projY) ** 2;
+}
+
+function pointInMvtRings(px: number, py: number, rings: MvtPoint[][]): boolean {
+  let inside = false;
+  for (const ring of rings) {
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const xi = ring[i]!.x;
+      const yi = ring[i]!.y;
+      const xj = ring[j]!.x;
+      const yj = ring[j]!.y;
+      const intersect =
+        yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
+      if (intersect) inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function hitTestMvtFeature(feature: MvtFeature, px: number, py: number, tolerance: number): boolean {
+  const tolSq = tolerance * tolerance;
+  if (feature.type === 'Point') {
+    for (const ring of feature.geometry) {
+      for (const pt of ring) {
+        if ((pt.x - px) ** 2 + (pt.y - py) ** 2 <= tolSq) return true;
+      }
+    }
+    return false;
+  }
+  if (feature.type === 'LineString') {
+    for (const ring of feature.geometry) {
+      for (let i = 1; i < ring.length; i++) {
+        if (pointToSegmentDistSq(px, py, ring[i - 1]!, ring[i]!) <= tolSq) return true;
+      }
+    }
+    return false;
+  }
+  if (feature.type === 'Polygon') {
+    return pointInMvtRings(px, py, feature.geometry);
+  }
+  return false;
 }

@@ -217,6 +217,10 @@ export interface TiffMetadata {
    * DEM COGs typically use -9999 or NaN-like sentinels here.
    */
   noDataValue?: number;
+  /** Optional `STATISTICS_MINIMUM` parsed from `GDAL_METADATA` (tag 42112). */
+  statisticsMin?: number;
+  /** Optional `STATISTICS_MAXIMUM` parsed from `GDAL_METADATA` (tag 42112). */
+  statisticsMax?: number;
   tileWidth: number;
   tileLength: number;
   tileOffsets: number[];
@@ -275,6 +279,24 @@ export interface TiffMetadata {
    * when the server sent no ETag.
    */
   etag?: string;
+}
+
+/** Options for on-the-fly single-band DEM visualization in `CogImageryProvider`. */
+export interface DemRenderOptions {
+  /** `'colormap'` maps elevation to a colour ramp; `'hillshade'` computes Lambertian relief shading. */
+  mode: 'colormap' | 'hillshade';
+  /** Minimum elevation in metres (defaults to `GDAL_METADATA` `STATISTICS_MINIMUM`, else `0`). */
+  minElevation?: number;
+  /** Maximum elevation in metres (defaults to `GDAL_METADATA` `STATISTICS_MAXIMUM`, else `3000`). */
+  maxElevation?: number;
+  /** Colour palette for `'colormap'` mode (default: `'terrain'`). */
+  palette?: 'terrain' | 'viridis' | 'grayscale';
+  /** Sun azimuth in degrees clockwise from north for `'hillshade'` mode (default: `315`). */
+  azimuthDeg?: number;
+  /** Sun altitude in degrees above horizon for `'hillshade'` mode (default: `45`). */
+  altitudeDeg?: number;
+  /** Vertical exaggeration factor for `'hillshade'` mode (default: `1`). */
+  zFactor?: number;
 }
 
 /**

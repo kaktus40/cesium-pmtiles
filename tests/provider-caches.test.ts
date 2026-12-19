@@ -81,21 +81,21 @@ function imageryArchive() {
   return buildPMTilesBuffer({ tiles, tileType: TileType.Png });
 }
 
-describe('PMTilesImageryProvider decoded-bitmap cache', () => {
-  it('decodes each tile once and closes bitmaps on evict/dispose', async () => {
-    const created: Array<{ close: ReturnType<typeof vi.fn> }> = [];
-    const createImageBitmapMock = vi.fn(async () => {
-      const bitmap = { width: 256, height: 256, close: vi.fn() };
-      created.push(bitmap);
-      return bitmap;
-    });
+describe('PMTilesImageryProvider tile cache', () => {
+  it('fetches each tile once and issues fresh ImageBitmaps per requestImage call', async () => {
+    const createImageBitmapMock = vi.fn(async () => ({
+      width: 256,
+      height: 256,
+      close: vi.fn(),
+    }));
     stubbedGlobals.createImageBitmap = createImageBitmapMock;
-    const decode = () => createImageBitmapMock.mock.calls.length;
 
+    const fetchMock = rangeFetchMock(imageryArchive());
     const source = new ShardedPMTilesSource(
       { url: 'https://cdn.example/img.pmtiles', tileFormat: 'png', tileCacheSize: 0 },
-      { fetchImpl: rangeFetchMock(imageryArchive()) as unknown as typeof fetch },
+      { fetchImpl: fetchMock as unknown as typeof fetch },
     );
+    const getTileSpy = vi.spyOn(source, 'getTile');
     const provider = new PMTilesImageryProvider({
       source,
       cesium: imageryCesium() as unknown as typeof import('cesium'),
@@ -106,18 +106,23 @@ describe('PMTilesImageryProvider decoded-bitmap cache', () => {
 
     const first = await provider.requestImage(1, 1, 2);
     const again = await provider.requestImage(1, 1, 2);
-    expect(again).toBe(first);
-    expect(decode()).toBe(1);
+    // Each caller receives its own ImageBitmap so Cesium detaching one never detaches the other,
+    // while source.getTile is only called once (cache hit on the second request).
+    expect(again).not.toBe(first);
+    expect(getTileSpy).toHaveBeenCalledTimes(1);
+    expect(provider.getStats().cacheHits).toBe(1);
+    expect(createImageBitmapMock).toHaveBeenCalledWith(expect.anything(), {
+      imageOrientation: 'flipY',
+      premultiplyAlpha: 'none',
+    });
 
-    // Capacity 1: loading another tile evicts (and closes) the first.
+    // Capacity 1: loading another tile evicts the first; re-requesting (1,1,2) fetches again.
     await provider.requestImage(2, 1, 2);
     await flushPrefetch();
-    expect(decode()).toBe(2);
-    expect(created[0]?.close).toHaveBeenCalledTimes(1);
+    await provider.requestImage(1, 1, 2);
+    expect(getTileSpy).toHaveBeenCalledTimes(3);
 
     provider.dispose();
-    await flushPrefetch();
-    expect(created[1]?.close).toHaveBeenCalledTimes(1);
   });
 
   it('prefetchNeighbors warms the four same-level neighbours', async () => {
@@ -134,6 +139,7 @@ describe('PMTilesImageryProvider decoded-bitmap cache', () => {
       { url: 'https://cdn.example/img.pmtiles', tileFormat: 'png', tileCacheSize: 0 },
       { fetchImpl: rangeFetchMock(imageryArchive()) as unknown as typeof fetch },
     );
+    const getTileSpy = vi.spyOn(source, 'getTile');
     const provider = new PMTilesImageryProvider({
       source,
       cesium: imageryCesium() as unknown as typeof import('cesium'),
@@ -145,12 +151,13 @@ describe('PMTilesImageryProvider decoded-bitmap cache', () => {
     await provider.requestImage(1, 1, 2);
     expect(decode()).toBe(1);
     await flushPrefetch();
-    // Centre + its 4 orthogonal neighbours were decoded speculatively.
-    expect(decode()).toBe(5);
+    // Centre + its 4 orthogonal neighbours were fetched into the encoded tile cache.
+    expect(getTileSpy).toHaveBeenCalledTimes(5);
 
-    // A neighbour request now hits the warmed bitmap cache.
+    // A neighbour request now hits the warmed cache with no extra source.getTile call.
     await provider.requestImage(2, 1, 2);
-    expect(decode()).toBe(5);
+    expect(getTileSpy).toHaveBeenCalledTimes(5);
+    expect(provider.getStats().cacheHits).toBe(1);
     provider.dispose();
   });
 });
@@ -235,7 +242,12 @@ describe('PMTilesTerrainProvider neighbour prefetch', () => {
     };
 
     const source = new ShardedPMTilesSource(
-      { url: 'https://cdn.example/terrain.pmtiles', tileFormat: 'terrain', tileCacheSize: 0 },
+      {
+        url: 'https://cdn.example/terrain.pmtiles',
+        tileFormat: 'terrain',
+        yScheme: 'xyz',
+        tileCacheSize: 0,
+      },
       { fetchImpl: mockFetch as unknown as typeof fetch },
     );
     const provider = new PMTilesTerrainProvider({

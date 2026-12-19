@@ -10,7 +10,7 @@ Trusted Publishing with `--provenance`). Note that npm only ever carried
 `0.3.0` version bump existed in git but were superseded before publication
 (their changes are folded into `0.2.1` / `0.3.1` below).
 
-## [Unreleased]
+## [0.6.0] — 2026-12-19
 
 ### Changed
 
@@ -34,6 +34,28 @@ Trusted Publishing with `--provenance`). Note that npm only ever carried
 
 ### Added
 
+- **OPFS persistent byte-range cache** (`src/core/opfs-cache.ts`):
+  `OpfsRangeCache` implements `PersistentRangeCache` on top of the Origin
+  Private File System (`persistentCache: true` on `ShardedPMTilesSource` /
+  `PMTilesSwRouter`), storing `206` ranges as flat `.bin` files with
+  ETag validation and silent network fallback.
+- **Authenticated Range requests** (`RangeAuthOptions` on `RangeFetcher`
+  and `ShardedPMTilesSource`): dynamic `headers`, `signUrl`, and 1-shot
+  `onUnauthorized` `401`/`403` credential refresh.
+- **MVT feature picking & demo** (`PMTilesVectorImageryProvider.pickFeatures()`
+  for points, linestrings, and polygons + `examples/cesium-demo/mvt-demo.html`).
+- **Client-side COG DEM styling & `GDAL_METADATA`** (`demRender`:
+  `'hillshade'` and `'colormap'` modes on `CogImageryProvider` /
+  `cog-rasterize.ts`, automatic `STATISTICS_MINIMUM` / `STATISTICS_MAXIMUM`
+  from TIFF tag `42112`, `?cogDemMode=` and `?cogZFactor=` in `viewer.html`).
+- **Local elevation grid sampling** (`sampleElevationGrid` in
+  `src/cesium/elevation-grid.ts`, exported from `cesium`, `pmtiles`, and
+  `cog` entries + `examples/cesium-demo/sensors.html` integrating
+  `cesiumjs-open-sensor`).
+- **Terrain fallback availability & 3D Tiles 1.1 MIME types**:
+  `PMTilesTerrainProvider.registerFallbackAvailability()` when `layer.json`
+  omits `available`, plus `.ktx2`, `.spz`, `.bin`, and `.gltf` MIME mapping
+  in `PMTilesSwRouter` and `installPMTilesResourceHook`.
 - **Runtime capability probes** — `isZstdSupported()` and
   `detectRuntimeCapabilities()` (`core/runtime-support.ts`, exported from
   the root, `core` and `cog` entries) report native

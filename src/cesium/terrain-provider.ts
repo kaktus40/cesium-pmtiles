@@ -5,12 +5,9 @@
  * `y` is north-origin (XYZ). `TileAvailability` also indexes ranges in
  * north-origin (XYZ) coordinates, so `layer.json` `available` ranges
  * (which default to `scheme: "tms"`, south-origin) are flipped to XYZ
- * during `initialize()`. `requestYScheme` defaults to `'tms'` for
- * backward compatibility with existing terrain sources; callers whose
- * PMTiles archive stores true TMS `tile_id`s with `yScheme: 'tms'`
- * should pass `requestYScheme: 'xyz'`. The provider fetches the
- * `.terrain` payload through `ShardedPMTilesSource` and decodes it
- * with `decodeQuantizedMesh`.
+ * during `initialize()`. `requestYScheme` defaults to `'xyz'` to match
+ * Cesium's `GeographicTilingScheme` requests; `ShardedPMTilesSource.getTile`
+ * then flips XYZ → TMS automatically when `source.yScheme` is `'tms'`.
  *
  * Decoded meshes are kept in a promise LRU (`tileCacheMaxEntries`,
  * default 96): Cesium may re-request a tile after its own cache evicts
@@ -66,14 +63,14 @@ import type {
 
 /**
  * Options for the direct (Mode B) quantized-mesh terrain provider.
- * `requestYScheme` defaults to `'tms'` because Cesium terrain requests
- * use south-origin tile rows.
+ * `requestYScheme` defaults to `'xyz'` because Cesium's `GeographicTilingScheme`
+ * passes north-origin tile rows to `getTileDataAvailable` and `requestTileGeometry`.
  */
 export interface PMTilesTerrainProviderOptions {
   source: ShardedPMTilesSource;
   /** Cesium namespace (e.g. `import * as Cesium from 'cesium'`). */
   cesium: typeof import('cesium');
-  /** Y-axis convention passed to `source.getTile` (default: `'tms'` for backward compatibility; Cesium `GeographicTilingScheme` passes XYZ). */
+  /** Y-axis convention of incoming Cesium requests (default: `'xyz'`). */
   requestYScheme?: YScheme;
   /**
    * Report vertex-normal lighting capability to Cesium (default `false`).
@@ -166,7 +163,7 @@ export class PMTilesTerrainProvider {
     this.credit = options.credit ? new Cesium.Credit(options.credit) : undefined;
     this.hasWaterMask = options.requestWaterMask ?? false;
     this.hasVertexNormals = options.requestVertexNormals ?? false;
-    this.requestYScheme = options.requestYScheme ?? 'tms';
+    this.requestYScheme = options.requestYScheme ?? 'xyz';
     this.meshCache = new PromiseLruCache<DecodedQuantizedMesh | null>(
       Math.max(0, options.tileCacheMaxEntries ?? 96),
       { isCacheable: (mesh) => mesh !== null },
@@ -251,15 +248,74 @@ export class PMTilesTerrainProvider {
       this.syncAdaptiveMaximumLevel();
     }
 
+    // When `layer.json.available` is omitted, Cesium's `sampleTerrainMostDetailed`
+    // still expects `this.availability` to carry ranges up to the served ceiling.
+    if (!Array.isArray(this.layerJson.available)) {
+      this.registerFallbackAvailability(derivedMaximumLevel);
+    }
+
     this.ready = true;
     return true;
   }
 
+  /**
+   * Populate `this.availability` for levels `0..maxLevel` when `layer.json.available`
+   * is omitted, using `layer.json.bounds` when available or the full geographic grid.
+   */
+  private registerFallbackAvailability(maxLevel: number): void {
+    const rawBounds = this.layerJson.bounds;
+    const hasBounds =
+      Array.isArray(rawBounds) &&
+      rawBounds.length >= 4 &&
+      rawBounds.slice(0, 4).every((v) => typeof v === 'number' && Number.isFinite(v));
+    const canProjectBounds =
+      hasBounds &&
+      typeof this.tilingScheme.positionToTileXY === 'function' &&
+      typeof this.Cesium.Cartographic === 'function';
+
+    for (let level = 0; level <= maxLevel; level++) {
+      if (canProjectBounds) {
+        const [west, south, east, north] = rawBounds as [number, number, number, number];
+        const degToRad = Math.PI / 180;
+        const nw = this.tilingScheme.positionToTileXY(
+          new this.Cesium.Cartographic(
+            Math.max(-180, Math.min(180, west)) * degToRad,
+            Math.max(-90, Math.min(90, north)) * degToRad,
+          ),
+          level,
+        );
+        const se = this.tilingScheme.positionToTileXY(
+          new this.Cesium.Cartographic(
+            Math.max(-180, Math.min(180, east)) * degToRad,
+            Math.max(-90, Math.min(90, south)) * degToRad,
+          ),
+          level,
+        );
+        if (nw && se) {
+          this.availability.addAvailableTileRange(
+            level,
+            Math.min(nw.x, se.x),
+            Math.min(nw.y, se.y),
+            Math.max(nw.x, se.x),
+            Math.max(nw.y, se.y),
+          );
+          continue;
+        }
+      }
+      const grid = tileGridBounds(this.tilingScheme, level, 'geographic');
+      this.availability.addAvailableTileRange(level, grid.minX, grid.minY, grid.maxX, grid.maxY);
+    }
+  }
+
   getLevelMaximumGeometricError(level: number): number {
+    const numX0 =
+      typeof this.tilingScheme.getNumberOfXTilesAtLevel === 'function'
+        ? this.tilingScheme.getNumberOfXTilesAtLevel(0)
+        : 2;
     return this.Cesium.TerrainProvider.getEstimatedLevelZeroGeometricErrorForAHeightmap(
       this.tilingScheme.ellipsoid,
       65,
-      this.tilingScheme.getNumberOfXTilesAtLevel(0),
+      numX0,
     ) / (1 << level);
   }
 
@@ -361,6 +417,24 @@ export class PMTilesTerrainProvider {
     // Cesium's types declare the skirt index lists as `number[]`, but
     // its runtime indexes typed arrays directly — passing the decoded
     // Uint16/32Arrays avoids copying large index buffers per tile.
+    const skirtHeight = this.getLevelMaximumGeometricError(level) * 5.0;
+    const avail = this.availability as unknown as {
+      computeChildMaskForTile?: (level: number, x: number, y: number) => number;
+    };
+    const childTileMask =
+      typeof avail.computeChildMaskForTile === 'function'
+        ? avail.computeChildMaskForTile(level, x, y)
+        : 15;
+    const orientedBoundingBox =
+      typeof this.Cesium.OrientedBoundingBox?.fromRectangle === 'function' &&
+      typeof this.tilingScheme.tileXYToRectangle === 'function'
+        ? this.Cesium.OrientedBoundingBox.fromRectangle(
+            this.tilingScheme.tileXYToRectangle(x, y, level),
+            mesh.minimumHeight,
+            mesh.maximumHeight,
+            this.tilingScheme.ellipsoid,
+          )
+        : undefined;
     return new this.Cesium.QuantizedMeshTerrainData({
       quantizedVertices: mesh.quantizedVertices,
       indices: mesh.indices,
@@ -370,16 +444,17 @@ export class PMTilesTerrainProvider {
         new this.Cesium.Cartesian3(...mesh.boundingSphereCenter),
         mesh.boundingSphereRadius,
       ),
+      ...(orientedBoundingBox ? { orientedBoundingBox } : {}),
       horizonOcclusionPoint: new this.Cesium.Cartesian3(...mesh.horizonOcclusionPoint),
       westIndices: mesh.westIndices as unknown as number[],
       southIndices: mesh.southIndices as unknown as number[],
       eastIndices: mesh.eastIndices as unknown as number[],
       northIndices: mesh.northIndices as unknown as number[],
-      westSkirtHeight: 0,
-      southSkirtHeight: 0,
-      eastSkirtHeight: 0,
-      northSkirtHeight: 0,
-      childTileMask: 15,
+      westSkirtHeight: skirtHeight,
+      southSkirtHeight: skirtHeight,
+      eastSkirtHeight: skirtHeight,
+      northSkirtHeight: skirtHeight,
+      childTileMask,
       encodedNormals: mesh.encodedNormals,
       waterMask: mesh.waterMask,
       createdByUpsampling: false,

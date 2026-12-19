@@ -277,21 +277,53 @@ await fetcher.fetchRange(url, startByte, endByte);
 
 ### Persistent OPFS Byte-Range Cache (`OpfsRangeCache`)
 
-For repeat sessions over large PMTiles archives or COGs, you can attach an Origin Private File System (OPFS) persistent cache to a shared `RangeFetcher`. Cached `206` byte ranges are stored as flat binary files under the origin's private directory (`cesium-pmtiles-cache`), avoiding structured-clone overhead and surviving page reloads:
+For repeat sessions over large PMTiles archives or COGs, you can enable the Origin Private File System (OPFS) persistent cache directly via `persistentCache: true` (or `OpfsRangeCacheOptions`) on `ShardedPMTilesSource` or `PMTilesSwRouter`. Cached `206` byte ranges are stored as flat binary files under the origin's private directory (`cesium-pmtiles-cache`), avoiding structured-clone overhead and surviving page reloads:
 
 ```ts
-import { isOpfsSupported, OpfsRangeCache, RangeFetcher, ShardedPMTilesSource } from 'cesium-pmtiles';
+import { ShardedPMTilesSource } from 'cesium-pmtiles';
 
-const opfsCache = isOpfsSupported() ? new OpfsRangeCache() : undefined;
-const rangeFetcher = new RangeFetcher(undefined, 6, opfsCache);
-
-const source = new ShardedPMTilesSource(
-  { url: './data/terrain_1m_z18.pmtiles', tileFormat: 'terrain', yScheme: 'tms' },
-  { fetcher: rangeFetcher },
-);
+const source = new ShardedPMTilesSource({
+  url: './data/terrain_1m_z18.pmtiles',
+  tileFormat: 'terrain',
+  yScheme: 'tms',
+  persistentCache: true, // automatically uses OpfsRangeCache when supported
+});
 ```
 
-- **Trade-offs**: entries are keyed by `${url}|${start}-${end}|${etag}` (capped at `8 MiB` per entry by default via `maxEntryBytes`). Any OPFS quota/permission error degrades silently to a network `Range` fetch (`opfsCache.getStats()` tracks `hits`, `misses`, `bytesWritten`, `errors`).
+You can also share a single `OpfsRangeCache` instance across multiple sources or COGs by passing it to `new RangeFetcher(undefined, 6, opfsCache)`.
+
+- **ETag safety & trade-offs**: entries are keyed by `${url}|${start}-${end}|${etag}` (capped at `8 MiB` per entry by default via `maxEntryBytes`). `PMTilesArchive` validates the archive header against the origin on init (`skipPersistentCache`), so in-place archive updates with a new `ETag` automatically bypass stale cached ranges. Any OPFS quota/permission error degrades silently to a network `Range` fetch (`opfsCache.getStats()` tracks `hits`, `misses`, `bytesWritten`, `errors`).
+
+### Private Buckets, Bearer Tokens & Presigned URLs
+
+For protected S3/R2 buckets or OAuth/JWT proxies, pass `headers`, `signUrl`, and/or `onUnauthorized` on `ShardedPMTilesSource` (or directly on a shared `RangeFetcher` used by `CogImageryProvider` / `CogTerrainProvider`):
+
+```ts
+import { RangeFetcher, ShardedPMTilesSource } from 'cesium-pmtiles';
+
+let token = await getAccessToken();
+
+const source = new ShardedPMTilesSource({
+  url: 'https://private-bucket.example/terrain.shards.json',
+  tileFormat: 'terrain',
+  yScheme: 'tms',
+  headers: () => ({ Authorization: `Bearer ${token}` }),
+  signUrl: (url) => signS3Url(url),
+  onUnauthorized: async () => {
+    token = await refreshAccessToken();
+    return true; // retry once with refreshed credentials
+  },
+});
+
+// Same auth hooks work with COG providers via RangeFetcher:
+const cogFetcher = new RangeFetcher(undefined, 6, undefined, {
+  headers: () => ({ Authorization: `Bearer ${token}` }),
+  onUnauthorized: async () => {
+    token = await refreshAccessToken();
+    return true;
+  },
+});
+```
 
 ---
 
@@ -317,9 +349,60 @@ const vectorLayer = viewer.imageryLayers.addImageryProvider(
       roads: { strokeStyle: '#facc15', lineWidth: 2 },
       places: { fillStyle: '#38bdf8', textField: 'name' },
     },
+    tileCacheMaxEntries: 96, // decoded MVT tile LRU shared with pickFeatures()
   }),
 );
 ```
+
+- **Feature picking**: `PMTilesVectorImageryProvider` implements `pickFeatures(x, y, level, longitude, latitude)` (supporting points, linestrings, and polygons), so clicking vector features on the globe populates Cesium's `InfoBox` / `pickImageryLayerFeatures()` using the cached decoded MVT layers. See [`examples/cesium-demo/mvt-demo.html`](../examples/cesium-demo/mvt-demo.html) for an interactive Paris example (`http://127.0.0.1:18081/mvt-demo.html`).
+
+![MVT Vector Overlay & pickFeatures Demo](assets/mvt-demo.png)
+
+### Client-Side DEM Styling (`demRender`: Hillshade & Hypsometric Colormap)
+
+`CogImageryProvider` can render single-band numeric DEM COGs visually in the browser (`mode: 'hillshade'` or `mode: 'colormap'`), automatically reading `STATISTICS_MINIMUM` / `STATISTICS_MAXIMUM` from TIFF tag `42112` (`GDAL_METADATA`) when `minElevation` / `maxElevation` are omitted:
+
+```ts
+const hillshadeLayer = new CogImageryProvider({
+  url: './cog/Copernicus_DSM_COG_10_N45_00_E006_00_DEM.tif',
+  cesium: Cesium,
+  rangeFetcher: fetcher,
+  demRender: {
+    mode: 'hillshade', // or 'colormap' (palettes: 'terrain' | 'viridis' | 'grayscale')
+    zFactor: 1,        // increase (e.g. 10–15) on gentle slopes
+  },
+});
+```
+
+Try both modes on the bundled Alpine DEM via `?cogDemMode=hillshade` / `?cogDemMode=colormap` (plus optional `&cogZFactor=N`):
+
+| Hillshade (`?cogDemMode=hillshade`) | Hypsometric Colormap (`?cogDemMode=colormap`) |
+|---|---|
+| ![COG DEM Hillshade](assets/cog-dem-hillshade.png) | ![COG DEM Colormap](assets/cog-dem-colormap.png) |
+
+### Elevation Grid Sampling (`sampleElevationGrid` & `cesiumjs-open-sensor` Integration)
+
+To feed local terrain clipmaps or line-of-sight tools (such as [`cesiumjs-open-sensor`](https://github.com/kaktus40/CesiumJs-open-sensor)) directly from `PMTilesTerrainProvider` or `CogTerrainProvider` without WebGL globe readback, use `sampleElevationGrid`:
+
+```ts
+import { sampleElevationGrid } from 'cesium-pmtiles/cesium';
+
+const grid = await sampleElevationGrid({
+  provider: terrainProvider,
+  west: 2.288,
+  south: 48.853,
+  east: 2.301,
+  north: 48.863,
+  width: 32,
+  height: 32,
+  level: 15,
+});
+// grid.heights is a row-major Float32Array (north row first) in metres
+```
+
+See [`examples/cesium-demo/sensors.html`](../examples/cesium-demo/sensors.html) for an end-to-end Paris demo combining `cesium-pmtiles` terrain/imagery/3D Tiles with `cesiumjs-open-sensor` (loaded from `esm.sh` with an automatic offline fallback).
+
+![cesium-pmtiles × cesiumjs-open-sensor Demo](assets/sensors-demo.png)
 
 ---
 

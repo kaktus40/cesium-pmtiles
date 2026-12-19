@@ -228,4 +228,28 @@ describe('PMTilesTerrainProvider layer.json availability and maxzoom', () => {
     expect(flipY(17, 101116)).toBe(29955);
     expect(flipY(31, 0)).toBe(2147483647);
   });
+
+  it('populates fallback availability for sampleTerrainMostDetailed when layer.json.available is omitted', async () => {
+    const archiveBytes = buildPMTilesBuffer({
+      tiles: [],
+      metadata: {
+        'layer.json': {
+          format: 'quantized-mesh-1.0',
+          scheme: 'tms',
+          maxzoom: 4,
+        },
+      },
+    });
+    const source = new ShardedPMTilesSource(
+      { url: 'https://cdn.example/terrain.pmtiles', tileFormat: 'terrain' },
+      { fetchImpl: createRangeFetch(archiveBytes) as unknown as typeof fetch },
+    );
+    const { cesium, ranges } = createMockCesium();
+    const provider = new PMTilesTerrainProvider({ source, cesium });
+    await provider.readyPromise;
+
+    expect(ranges.length).toBe(5); // levels 0..4
+    expect(provider.availability.isTileAvailable(4, 15, 7)).toBe(true);
+    expect(provider.availability.isTileAvailable(5, 0, 0)).toBe(false);
+  });
 });

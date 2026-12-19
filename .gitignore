@@ -6,6 +6,7 @@ coverage/
 .DS_Store
 .env
 .env.*
+roadmaps/
 examples/cesium-demo/data/
 # Real public COGs downloaded locally for testing (Copernicus DEM /
 # ESA WorldCover): tens of MB each — keep them out of git (GitHub's

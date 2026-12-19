@@ -26,4 +26,5 @@ export * from '../cesium/cog-imagery-provider';
 export * from '../cesium/cog-terrain-provider';
 export * from '../cesium/cog-rasterizer';
 export * from '../cesium/offline-viewer';
+export * from '../cesium/elevation-grid';
 export * from '../cesium/tile-prefetch';
