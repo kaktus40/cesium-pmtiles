@@ -5,7 +5,7 @@ import {
   RangeFetcher,
   readFgbHeader,
 } from '../src/core';
-import { loadFgbViewport } from '../src/cesium/fgb-layer';
+import { createFgbViewportLoader, loadFgbViewport } from '../src/cesium/fgb-layer';
 
 /**
  * Minimal FlatBuffer / FlatGeobuf v3 synthetic file builder for testing
@@ -218,5 +218,45 @@ describe('FlatGeobuf Range reader (fgb-decoder)', () => {
     expect((loaded[0] as { features: Array<{ properties: { name: string } }> }).features[0]!.properties.name).toBe(
       'Tour Eiffel',
     );
+
+    // createFgbViewportLoader attaches moveEnd, debounces refreshes, and cleans up on destroy()
+    let moveEndCb: (() => void) | undefined;
+    const removeListener = vi.fn();
+    const loaderViewer = {
+      camera: {
+        computeViewRectangle: () => ({
+          west: (2.2 * Math.PI) / 180,
+          south: (48.8 * Math.PI) / 180,
+          east: (2.4 * Math.PI) / 180,
+          north: (48.9 * Math.PI) / 180,
+        }),
+        moveEnd: {
+          addEventListener: (cb: () => void) => {
+            moveEndCb = cb;
+            return removeListener;
+          },
+        },
+      },
+      dataSources: {
+        contains: () => false,
+        add: async (ds: unknown) => {
+          added.push(ds);
+        },
+      },
+    } as unknown as import('cesium').Viewer;
+
+    const loader = createFgbViewportLoader({
+      cesium: fakeCesium,
+      viewer: loaderViewer,
+      url: 'https://cdn.example/landmarks.fgb',
+      fetcher,
+      debounceMs: 5,
+    });
+    const refreshed = await loader.refresh();
+    expect(refreshed.featureCount).toBe(1);
+    moveEndCb?.();
+    await new Promise((r) => setTimeout(r, 20));
+    loader.destroy();
+    expect(removeListener).toHaveBeenCalledTimes(1);
   });
 });
