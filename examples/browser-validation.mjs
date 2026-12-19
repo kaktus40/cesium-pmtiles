@@ -206,13 +206,17 @@ async function run() {
     tctx.drawImage(viaBitmap, 0, 0);
     const centrePx = tctx.getImageData(8, 8, 1, 1).data;
     const o = (8 * 16 + 8) * 4;
-    const samePx = centrePx[0] === viaBytes[o] && centrePx[1] === viaBytes[o + 1]
-      && centrePx[2] === viaBytes[o + 2] && centrePx[3] === viaBytes[o + 3];
+    // The transferred ImageBitmap is vertically flipped (flipY) for WebGL texImage2D,
+    // so bitmap row 8 corresponds to top-down row (15 - 8) = 7 in viaBytes, while
+    // viaBitmapRgba stays top-down for the provider's RGBA cache.
+    const flippedO = ((15 - 8) * 16 + 8) * 4;
+    const samePx = centrePx[0] === viaBytes[flippedO] && centrePx[1] === viaBytes[flippedO + 1]
+      && centrePx[2] === viaBytes[flippedO + 2] && centrePx[3] === viaBytes[flippedO + 3];
     check('worker composeBitmap (ImageBitmap transfer)', viaBitmap instanceof ImageBitmap
       && viaBitmap.width === 16 && viaBitmap.height === 16 && samePx && centrePx[3] === 255
       && viaBitmapRgba instanceof Uint8ClampedArray && viaBitmapRgba.length === 16 * 16 * 4
       && viaBitmapRgba[o] === viaBytes[o] && viaBitmapRgba[o + 3] === 255,
-      'centre=[' + [centrePx[0], centrePx[1], centrePx[2], centrePx[3]].join(',') + '] bytesCentre=' + [viaBytes[o], viaBytes[o + 1], viaBytes[o + 2], viaBytes[o + 3]].join(','));
+      'centre=[' + [centrePx[0], centrePx[1], centrePx[2], centrePx[3]].join(',') + '] bytesFlippedCentre=' + [viaBytes[flippedO], viaBytes[flippedO + 1], viaBytes[flippedO + 2], viaBytes[flippedO + 3]].join(','));
     viaBitmap.close();
   } catch (e) { check('worker composeBitmap (ImageBitmap transfer)', false, e.message); }
 
