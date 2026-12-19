@@ -299,6 +299,18 @@ export interface DemRenderOptions {
   zFactor?: number;
 }
 
+/** Options for two-band normalized spectral index rendering (`(A - B) / (A + B)`). */
+export interface BandMathOptions {
+  /** Spectral index preset (`'ndvi'` | `'ndwi'` | `'ndbi'`), or custom normalized ratio. */
+  preset?: 'ndvi' | 'ndwi' | 'ndbi';
+  /** Output colour ramp (`'ndvi'` default, `'viridis'`, or `'grayscale'`). */
+  palette?: 'ndvi' | 'viridis' | 'grayscale';
+  /** Minimum index value mapped to palette start (default: `-1`). */
+  minValue?: number;
+  /** Maximum index value mapped to palette end (default: `1`). */
+  maxValue?: number;
+}
+
 /**
  * Decoded Float32 tile (single-band elevation grid) from a DEM COG.
  * Row-major order matching the COG tile layout: row 0 is the northern edge.

@@ -87,6 +87,7 @@ import {
   CogOverview,
   DecodedFloatTile,
   DecodedSamplesTile,
+  BandMathOptions,
   DemRenderOptions,
   SampleFormat,
   TiffMetadata,
@@ -136,6 +137,8 @@ export interface CogWorkerComposeParams {
   uint16StretchMax: number;
   /** Optional single-band DEM visualization (`colormap` / `hillshade`). */
   demRender?: DemRenderOptions;
+  /** Optional two-band normalized spectral index (`NDVI`, `NDWI`, etc.). */
+  bandMath?: BandMathOptions;
   /**
    * Also return copies of the decoded internal sample tiles used by
    * the compose (item 3), so the caller can persist them via its
@@ -274,6 +277,7 @@ export interface CogWorkerDecodeRequest {
   /** Stretch ceiling for >8-bit samples (`rgba` jobs only). */
   uint16StretchMax?: number;
   demRender?: DemRenderOptions;
+  bandMath?: BandMathOptions;
   /**
    * Request an `ImageBitmap` reply (`rgba` jobs only, IMPROVEMENTS 2.1).
    * Workers without `OffscreenCanvas.transferToImageBitmap` ignore it
@@ -749,6 +753,7 @@ export class CogWorkerDecoder implements CogWorkerDecoderLike {
         outputHeight: params.outputHeight,
         uint16StretchMax: params.uint16StretchMax,
         ...(params.demRender ? { demRender: params.demRender } : {}),
+        ...(params.bandMath ? { bandMath: params.bandMath } : {}),
         ...(preferBitmap ? { preferBitmap: true } : {}),
         ...(params.returnSamples ? { returnSamples: true } : {}),
       },

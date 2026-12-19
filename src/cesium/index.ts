@@ -10,6 +10,7 @@ export * from './imagery-provider';
 export * from './vector-imagery-provider';
 export * from './terrain-provider';
 export * from './elevation-grid';
+export * from './fgb-layer';
 export * from './resource-hook';
 export * from './quantized-mesh';
 export * from './building-style';

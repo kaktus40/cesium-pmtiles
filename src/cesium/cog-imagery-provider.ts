@@ -58,7 +58,7 @@ import {
   AdaptiveQualityOptions,
   resolveAdaptiveQualityController,
 } from '../core/adaptive-quality';
-import { DemRenderOptions, TiffMetadata } from '../core/cog-types';
+import { BandMathOptions, DemRenderOptions, TiffMetadata } from '../core/cog-types';
 import { NativeCoordsCache } from '../core/native-coords-cache';
 import {
   ProviderStatsCollector,
@@ -196,6 +196,11 @@ export interface CogImageryProviderOptions {
   adaptiveQuality?: boolean | AdaptiveQualityController | AdaptiveQualityOptions;
   /** Optional single-band DEM visualization (`colormap` / `hillshade`) in `'single'` mode. */
   demRender?: DemRenderOptions;
+  /** Two-band spectral index inputs (`(bandA - bandB) / (bandA + bandB)`, e.g. NIR + Red for NDVI). */
+  bandAUrl?: string;
+  bandBUrl?: string;
+  /** Optional two-band normalized spectral index rendering (`NDVI`, `NDWI`, `NDBI`). */
+  bandMath?: BandMathOptions;
 }
 
 /**
@@ -220,6 +225,8 @@ export class CogImageryProvider {
   readonly uint16StretchMax: number;
   /** Optional single-band DEM visualization mode. */
   readonly demRender?: DemRenderOptions;
+  /** Optional two-band spectral index rendering mode. */
+  readonly bandMath?: BandMathOptions;
   readonly cesium: typeof import('cesium');
   readonly rangeFetcher: RangeFetcher;
   readonly minimumLevel: number;
@@ -287,9 +294,22 @@ export class CogImageryProvider {
   private readonly _stats = new ProviderStatsCollector();
 
   constructor(options: CogImageryProviderOptions) {
+    const hasTwoBandMath = options.bandAUrl !== undefined || options.bandBUrl !== undefined;
     const hasBands =
       options.redUrl !== undefined || options.greenUrl !== undefined || options.blueUrl !== undefined;
-    if (hasBands) {
+    if (hasTwoBandMath) {
+      if (!options.bandAUrl || !options.bandBUrl) {
+        throw new Error('CogImageryProvider: two-band mode requires both bandAUrl and bandBUrl.');
+      }
+      if (options.url || hasBands) {
+        throw new Error('CogImageryProvider: provide either bandAUrl/bandBUrl, url, or RGB band URLs.');
+      }
+      this.mode = 'bands';
+      this.redUrl = options.bandAUrl;
+      this.greenUrl = options.bandBUrl;
+      this.blueUrl = undefined;
+      this.url = options.bandAUrl;
+    } else if (hasBands) {
       if (!options.redUrl || !options.greenUrl || !options.blueUrl) {
         throw new Error(
           'CogImageryProvider: bands mode requires all of redUrl, greenUrl and blueUrl.',
@@ -316,6 +336,7 @@ export class CogImageryProvider {
     }
     this.uint16StretchMax = options.uint16StretchMax ?? 65535;
     this.demRender = options.demRender;
+    this.bandMath = options.bandMath ?? (hasTwoBandMath ? { preset: 'ndvi' } : undefined);
     this.cesium = options.cesium;
     this.rangeFetcher = options.rangeFetcher;
     this.minimumLevel = options.minimumLevel ?? 0;
@@ -418,12 +439,15 @@ export class CogImageryProvider {
 
     let primary: TiffMetadata;
     if (this.mode === 'bands') {
-      const urls = [this.redUrl as string, this.greenUrl as string, this.blueUrl as string];
+      const urls = this.blueUrl
+        ? [this.redUrl as string, this.greenUrl as string, this.blueUrl]
+        : [this.redUrl as string, this.greenUrl as string];
       this._bandMetadatas = await Promise.all(urls.map((u) => this.readMetadata(u)));
-      const [red, green, blue] = this._bandMetadatas as TiffMetadata[];
-      primary = red as TiffMetadata;
-      for (const [label, meta] of [['B03/green', green], ['B02/blue', blue]] as const) {
-        const m = meta as TiffMetadata;
+      const [first, ...rest] = this._bandMetadatas as TiffMetadata[];
+      primary = first as TiffMetadata;
+      for (let i = 0; i < rest.length; i++) {
+        const m = rest[i] as TiffMetadata;
+        const label = i === 0 ? 'B03/bandB' : 'B02/blue';
         if (m.samplesPerPixel !== 1) {
           throw new Error(
             `CogImageryProvider: band COG (${label}) must be single-band, got ${m.samplesPerPixel} samples per pixel.`,
@@ -707,6 +731,7 @@ export class CogImageryProvider {
         outputHeight,
         uint16StretchMax: this.uint16StretchMax,
         ...(this.demRender ? { demRender: this.demRender } : {}),
+        ...(this.bandMath ? { bandMath: this.bandMath } : {}),
       });
     } catch {
       return undefined; // any cache/prepare failure: normal path decides
@@ -785,6 +810,7 @@ export class CogImageryProvider {
             outputHeight: th,
             uint16StretchMax: this.uint16StretchMax,
             ...(this.demRender ? { demRender: this.demRender } : {}),
+            ...(this.bandMath ? { bandMath: this.bandMath } : {}),
             returnSamples: true,
           });
           await this.storeReturnedSamples(specs, samples);
@@ -799,6 +825,7 @@ export class CogImageryProvider {
           outputHeight: th,
           uint16StretchMax: this.uint16StretchMax,
           ...(this.demRender ? { demRender: this.demRender } : {}),
+          ...(this.bandMath ? { bandMath: this.bandMath } : {}),
         });
       } catch (err) {
         console.warn(
@@ -827,6 +854,7 @@ export class CogImageryProvider {
       outputHeight: th,
       uint16StretchMax: this.uint16StretchMax,
       ...(this.demRender ? { demRender: this.demRender } : {}),
+      ...(this.bandMath ? { bandMath: this.bandMath } : {}),
     });
   }
 
@@ -1000,6 +1028,7 @@ export class CogImageryProvider {
             outputHeight,
             uint16StretchMax: this.uint16StretchMax,
             ...(this.demRender ? { demRender: this.demRender } : {}),
+            ...(this.bandMath ? { bandMath: this.bandMath } : {}),
             // Item 3: collect decoded internal tiles for persistence.
             ...(this.idbCache ? { returnSamples: true } : {}),
           });

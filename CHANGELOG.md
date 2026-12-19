@@ -10,6 +10,24 @@ Trusted Publishing with `--provenance`). Note that npm only ever carried
 `0.3.0` version bump existed in git but were superseded before publication
 (their changes are folded into `0.2.1` / `0.3.1` below).
 
+## [Unreleased]
+
+## [0.6.2] — 2026-12-19
+
+### Added
+
+- **Vertical datum / geoid offset (`geoidOffsetMeters`)** on
+  `CogTerrainProvider` and `sampleElevationGrid` (constant or
+  `(lonDeg, latDeg) => offsetMeters`).
+- **CesiumJS FlatGeobuf viewport adapter** (`loadFgbViewport` and
+  `createFgbViewportLoader` in `src/cesium/fgb-layer.ts`).
+- **STAC Item resolver** (`parseStacItem` and `fromStacItem` in
+  `src/core/stac.ts`) mapping STAC assets (`visual`, `red`, `green`,
+  `blue`, `nir`) to `CogImageryProvider` options.
+- **Two-band COG spectral indices (`bandMath`)**: normalized difference
+  `(A - B) / (A + B)` (`ndvi`, `ndwi`, `ndbi`) in `cog-rasterize.ts`,
+  `cog-worker-job.ts`, and `CogImageryProvider` (`bandAUrl` / `bandBUrl`).
+
 ## [0.6.1] — 2026-12-19
 
 ### Added

@@ -446,6 +446,37 @@ const features = await queryFgbBounds({
 });
 ```
 
+Or use the CesiumJS viewport adapter (`loadFgbViewport` / `createFgbViewportLoader`) to stream `.fgb` features directly into a `Cesium.GeoJsonDataSource` on `camera.moveEnd`:
+```ts
+import { createFgbViewportLoader, RangeFetcher } from 'cesium-pmtiles';
+
+const fgbLoader = createFgbViewportLoader({
+  cesium: Cesium,
+  viewer,
+  url: './data/landmarks.fgb',
+  fetcher: new RangeFetcher(),
+  maxFeatures: 500,
+});
+await fgbLoader.refresh();
+```
+
+### STAC Items, Spectral Indices (`NDVI` / `NDWI`) & Geoid Offset
+
+- **STAC Item resolver (`fromStacItem`)**: resolve `visual`, `red`, `green`, `blue`, and `nir` COG URLs directly from a STAC Item JSON:
+  ```ts
+  import { CogImageryProvider, fromStacItem, RangeFetcher } from 'cesium-pmtiles';
+
+  const stac = await fromStacItem('https://earth-search.aws.element84.com/v1/collections/sentinel-2-l2a/items/S2B_31UDP_20240805_0_L2A');
+  const ndvi = new CogImageryProvider({
+    bandAUrl: stac.nirUrl!,
+    bandBUrl: stac.redUrl!,
+    bandMath: { preset: 'ndvi', palette: 'ndvi' },
+    cesium: Cesium,
+    rangeFetcher: new RangeFetcher(),
+  });
+  ```
+- **Vertical datum / geoid offset (`geoidOffsetMeters`)**: pass `geoidOffsetMeters: 45` (or `(lon, lat) => offset`) to `CogTerrainProvider` or `sampleElevationGrid` when converting orthometric DEMs (EGM96/EGM2008/IGN69) to WGS84 ellipsoidal heights.
+
 ---
 
 ### Recipe: pan-direction prediction — prefetch where the user is heading {#recipe-pan-direction}

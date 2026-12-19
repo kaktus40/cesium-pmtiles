@@ -178,6 +178,7 @@ export async function runCogWorkerJob(
         outputHeight: request.outputHeight,
         uint16StretchMax: request.uint16StretchMax ?? 65535,
         ...(request.demRender ? { demRender: request.demRender } : {}),
+        ...(request.bandMath ? { bandMath: request.bandMath } : {}),
       });
       // Item 3: optionally return copies of the decoded internal
       // tiles so the main thread can persist them (IndexedDB sample

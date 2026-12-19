@@ -15,6 +15,7 @@ export * from './hilbert';
 export * from './gzip';
 export * from './mvt-decoder';
 export * from './fgb-decoder';
+export * from './stac';
 export * from './range-fetcher';
 export * from './archive';
 export * from './subtileset-resolver';

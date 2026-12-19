@@ -165,6 +165,13 @@ export interface CogTerrainProviderOptions {
    */
   idbCache?: boolean | CogIdbCache | CogIdbCacheOptions;
   /**
+   * Optional vertical datum / geoid undulation offset in metres added to
+   * orthometric DEM heights to convert to WGS84 ellipsoidal heights
+   * (`H_ellipsoidal = H_orthometric + geoidOffsetMeters`). Accepts a constant
+   * number or `(lonDeg, latDeg) => offsetMeters`.
+   */
+  geoidOffsetMeters?: number | ((lonDeg: number, latDeg: number) => number);
+  /**
    * Bandwidth-aware adaptive quality (IMPROVEMENTS 2.3, opt-in):
    * measure the first Range requests (metadata) and tile loads; when
    * loads are slow, cap the served zoom level (one level per slow
@@ -243,6 +250,7 @@ export class CogTerrainProvider {
 
   private readonly minimumLevel: number;
   private maximumLevel: number;
+  private readonly geoidOffsetMeters?: number | ((lonDeg: number, latDeg: number) => number);
   /**
    * Decoded internal DEM tiles keyed by `${overviewLevel}#${tx},${ty}`.
    * Concurrent requests coalesce; rejected decodes self-evict.
@@ -266,6 +274,7 @@ export class CogTerrainProvider {
     this.height = options.height ?? 65;
     this.minimumLevel = options.minimumLevel ?? 0;
     this.maximumLevel = options.maximumLevel ?? 18;
+    this.geoidOffsetMeters = options.geoidOffsetMeters;
     this._heightTileCache = new PromiseLruCache(Math.max(0, options.tileCacheMaxEntries ?? 96));
     this.tilingScheme = new Cesium.GeographicTilingScheme();
     this.errorEvent = new Cesium.Event();
@@ -620,7 +629,14 @@ export class CogTerrainProvider {
       for (let col = 0; col < this.width; col++) {
         const lon = extent.west + ((extent.east - extent.west) * col) / (this.width - 1);
         const gx = (lon - origin.lon) / degreesPerPixelX - 0.5 - gridMinX;
-        const value = sampleBilinearHeightGrid(grid, gridW, gridH, gx, gy);
+        const rawValue = sampleBilinearHeightGrid(grid, gridW, gridH, gx, gy);
+        const value =
+          Number.isFinite(rawValue) && this.geoidOffsetMeters !== undefined
+            ? rawValue +
+              (typeof this.geoidOffsetMeters === 'function'
+                ? this.geoidOffsetMeters(lon, lat)
+                : this.geoidOffsetMeters)
+            : rawValue;
         buffer[row * this.width + col] = value;
         if (Number.isFinite(value)) {
           if (value < minHeight) minHeight = value;

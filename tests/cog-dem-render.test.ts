@@ -142,4 +142,29 @@ describe('DEM colormap and hillshade rendering', () => {
     expect(shadeFacingEast[3]).toBe(255);
     expect(shadeFacingWest[0]!).toBeGreaterThan(shadeFacingEast[0]!);
   });
+
+  it('computes two-band normalized spectral index (NDVI) in bandMath mode', () => {
+    // High NIR (0.8) + low Red (0.1) -> NDVI = 0.7 / 0.9 = +0.777 (green)
+    // Low NIR (0.1) + high Red (0.8) -> NDVI = -0.7 / 0.9 = -0.777 (brown/red)
+    const nir = new Float32Array([0.8, 0.1, 0.8, 0.1]);
+    const red = new Float32Array([0.1, 0.8, 0.1, 0.8]);
+    const coords = new Float32Array([5, 15, 15, 15]);
+
+    const rgba = composeRasterTile({
+      sources: [makeDemSource(nir, 2, 2), makeDemSource(red, 2, 2)],
+      mode: 'bands',
+      nativeCoords: coords,
+      outputWidth: 2,
+      outputHeight: 1,
+      uint16StretchMax: 65535,
+      bandMath: { preset: 'ndvi', palette: 'ndvi' },
+    });
+
+    // Pixel 0 (high NDVI -> green dominant: G > R)
+    expect(rgba[3]).toBe(255);
+    expect(rgba[1]!).toBeGreaterThan(rgba[0]!);
+    // Pixel 1 (negative NDVI -> red/brown dominant: R > G)
+    expect(rgba[7]).toBe(255);
+    expect(rgba[4]!).toBeGreaterThan(rgba[5]!);
+  });
 });

@@ -5,6 +5,7 @@ import {
   RangeFetcher,
   readFgbHeader,
 } from '../src/core';
+import { loadFgbViewport } from '../src/cesium/fgb-layer';
 
 /**
  * Minimal FlatBuffer / FlatGeobuf v3 synthetic file builder for testing
@@ -175,5 +176,47 @@ describe('FlatGeobuf Range reader (fgb-decoder)', () => {
     expect(paris).toHaveLength(1);
     expect(paris[0]!.geometry.type).toBe('Point');
     expect(paris[0]!.properties).toEqual({ name: 'Tour Eiffel' });
+
+    // loadFgbViewport loads the FeatureCollection into Cesium.GeoJsonDataSource
+    const loaded: unknown[] = [];
+    const added: unknown[] = [];
+    class FakeGeoJsonDataSource {
+      constructor(public name: string) {}
+      async load(fc: unknown) {
+        loaded.push(fc);
+      }
+    }
+    const fakeCesium = {
+      GeoJsonDataSource: FakeGeoJsonDataSource,
+    } as unknown as typeof import('cesium');
+    const fakeViewer = {
+      camera: {
+        computeViewRectangle: () => ({
+          west: (2.2 * Math.PI) / 180,
+          south: (48.8 * Math.PI) / 180,
+          east: (2.4 * Math.PI) / 180,
+          north: (48.9 * Math.PI) / 180,
+        }),
+      },
+      dataSources: {
+        contains: () => false,
+        add: async (ds: unknown) => {
+          added.push(ds);
+        },
+      },
+    } as unknown as import('cesium').Viewer;
+
+    const vp = await loadFgbViewport({
+      cesium: fakeCesium,
+      viewer: fakeViewer,
+      url: 'https://cdn.example/landmarks.fgb',
+      fetcher,
+      header,
+    });
+    expect(vp.featureCount).toBe(1);
+    expect(added).toHaveLength(1);
+    expect((loaded[0] as { features: Array<{ properties: { name: string } }> }).features[0]!.properties.name).toBe(
+      'Tour Eiffel',
+    );
   });
 });

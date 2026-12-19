@@ -104,5 +104,24 @@ describe('sampleElevationGrid', () => {
     expect(Number.isNaN(missing.heights[0])).toBe(true);
     expect(missing.minHeight).toBe(0);
     expect(missing.maxHeight).toBe(0);
+
+    // geoidOffsetMeters (constant + function) shifts orthometric heights to WGS84
+    const withGeoid = await sampleElevationGrid({
+      provider: {
+        tilingScheme: fakeTilingScheme(),
+        maximumLevel: 0,
+        requestTileGeometry,
+      },
+      west: 0,
+      south: -45,
+      east: 90,
+      north: 45,
+      width: 2,
+      height: 2,
+      level: 0,
+      geoidOffsetMeters: (lon, _lat) => (lon > 45 ? 50 : 40),
+    });
+    expect(withGeoid.heights[0]).toBeCloseTo(15 + 40, 2);
+    expect(withGeoid.heights[1]).toBeCloseTo(20 + 50, 2);
   });
 });

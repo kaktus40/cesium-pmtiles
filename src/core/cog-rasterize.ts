@@ -40,6 +40,7 @@ import {
   CogOverview,
   DecodedSamplesTile,
   DemRenderOptions,
+  BandMathOptions,
   PhotometricInterpretation,
   TiffMetadata,
 } from './cog-types';
@@ -531,32 +532,86 @@ export function composeRasterTile(options: {
   outputHeight: number;
   uint16StretchMax: number;
   demRender?: DemRenderOptions;
+  bandMath?: BandMathOptions;
 }): Uint8ClampedArray<ArrayBuffer> {
-  const { sources, mode, nativeCoords, outputWidth, outputHeight, uint16StretchMax, demRender } =
-    options;
-  const rgba = new Uint8ClampedArray(outputWidth * outputHeight * 4);
+  const {
+    sources,
+    mode,
+    nativeCoords,
+    outputWidth,
+    outputHeight,
+    uint16StretchMax,
+    demRender,
+    bandMath,
+  } = options;
+  const totalPixels = outputWidth * outputHeight;
+  const rgba = new Uint8ClampedArray(totalPixels * 4);
   const preparedDem =
     demRender && mode === 'single' && sources[0]
       ? prepareDemRender(sources[0], demRender)
       : undefined;
+  const bmMin = bandMath?.minValue ?? -1;
+  const bmMax = bandMath?.maxValue ?? 1;
+  const bmInvSpan = bmMax > bmMin ? 1 / (bmMax - bmMin) : 0;
+  const bmPalette = bandMath?.palette ?? 'ndvi';
+  const bmStops = bmPalette === 'viridis' ? VIRIDIS_STOPS : NDVI_STOPS;
+  const src0 = sources[0];
+  const src1 = sources[1];
+  const src2 = sources[2];
 
-  for (let i = 0; i < outputWidth * outputHeight; i++) {
+  for (let i = 0; i < totalPixels; i++) {
     const nativeX = nativeCoords[i * 2] ?? 0;
     const nativeY = nativeCoords[i * 2 + 1] ?? 0;
     const out = i * 4;
 
     if (mode === 'bands') {
-      const sampled = sources.map((src) =>
-        sampleSource(
-          src,
-          (nativeX - src.originX) / src.pixelSizeX - 0.5,
-          (src.originY - nativeY) / src.pixelSizeY - 0.5,
-        ),
+      if (!src0 || !src1) continue;
+      const s0 = sampleSource(
+        src0,
+        (nativeX - src0.originX) / src0.pixelSizeX - 0.5,
+        (src0.originY - nativeY) / src0.pixelSizeY - 0.5,
       );
-      if (sampled.some((s) => s === undefined)) continue; // transparent
-      for (let c = 0; c < 3; c++) {
-        rgba[out + c] = sourceToByte(sources[c] as PreparedRasterSource, sampled[c]?.[0] ?? 0, uint16StretchMax);
+      if (s0 === undefined) continue;
+      const s1 = sampleSource(
+        src1,
+        (nativeX - src1.originX) / src1.pixelSizeX - 0.5,
+        (src1.originY - nativeY) / src1.pixelSizeY - 0.5,
+      );
+      if (s1 === undefined) continue;
+
+      if (bandMath) {
+        const a = s0[0] ?? 0;
+        const b = s1[0] ?? 0;
+        const denom = a + b;
+        const idx = denom !== 0 ? (a - b) / denom : 0;
+        const t = bmInvSpan > 0 ? Math.max(0, Math.min(1, (idx - bmMin) * bmInvSpan)) : 0;
+        if (bmPalette === 'grayscale') {
+          const v = Math.round(t * 255);
+          rgba[out] = v;
+          rgba[out + 1] = v;
+          rgba[out + 2] = v;
+          rgba[out + 3] = 255;
+        } else {
+          const [r, g, bl] = interpolatePalette(t, bmStops);
+          rgba[out] = r;
+          rgba[out + 1] = g;
+          rgba[out + 2] = bl;
+          rgba[out + 3] = 255;
+        }
+        continue;
       }
+
+      if (!src2) continue;
+      const s2 = sampleSource(
+        src2,
+        (nativeX - src2.originX) / src2.pixelSizeX - 0.5,
+        (src2.originY - nativeY) / src2.pixelSizeY - 0.5,
+      );
+      if (s2 === undefined) continue;
+
+      rgba[out] = sourceToByte(src0, s0[0] ?? 0, uint16StretchMax);
+      rgba[out + 1] = sourceToByte(src1, s1[0] ?? 0, uint16StretchMax);
+      rgba[out + 2] = sourceToByte(src2, s2[0] ?? 0, uint16StretchMax);
       rgba[out + 3] = 255;
       continue;
     }
@@ -645,6 +700,14 @@ const VIRIDIS_STOPS: ReadonlyArray<readonly [number, number, number, number]> = 
   [0.5, 33, 145, 140],
   [0.75, 94, 201, 98],
   [1.0, 253, 231, 37],
+];
+
+const NDVI_STOPS: ReadonlyArray<readonly [number, number, number, number]> = [
+  [0.0, 140, 45, 25],
+  [0.35, 215, 135, 60],
+  [0.5, 245, 235, 130],
+  [0.75, 110, 195, 75],
+  [1.0, 15, 105, 40],
 ];
 
 function interpolatePalette(

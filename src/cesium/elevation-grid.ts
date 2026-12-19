@@ -50,6 +50,11 @@ export interface ElevationGridOptions {
   height: number;
   /** Optional pyramid zoom level (defaults to `provider.maximumLevel`). */
   level?: number;
+  /**
+   * Optional vertical datum / geoid undulation offset in metres added to
+   * sampled heights (`H_ellipsoidal = H_orthometric + geoidOffsetMeters`).
+   */
+  geoidOffsetMeters?: number | ((lonDeg: number, latDeg: number) => number);
 }
 
 /** Row-major elevation grid (north-to-south, west-to-east) in metres. */
@@ -208,7 +213,15 @@ export async function sampleElevationGrid(
   };
 
   // Pre-collect needed tiles and sample every cell.
-  const cellRequests: Array<{ idx: number; tx: number; ty: number; u: number; vNorth: number }> = [];
+  const cellRequests: Array<{
+    idx: number;
+    tx: number;
+    ty: number;
+    u: number;
+    vNorth: number;
+    lon: number;
+    lat: number;
+  }> = [];
   for (let row = 0; row < height; row++) {
     const lat = height === 1 ? (north + south) * 0.5 : north - (row / (height - 1)) * (north - south);
     const vGlobal = (90 - lat) / 180;
@@ -222,7 +235,7 @@ export async function sampleElevationGrid(
       const fx = Math.max(0, Math.min(numX - 1e-9, uGlobal * numX));
       const tx = Math.floor(fx);
       const u = fx - tx;
-      cellRequests.push({ idx: row * width + col, tx, ty, u, vNorth });
+      cellRequests.push({ idx: row * width + col, tx, ty, u, vNorth, lon, lat });
     }
   }
 
@@ -244,10 +257,15 @@ export async function sampleElevationGrid(
       heights[c.idx] = Number.NaN;
       continue;
     }
-    const h =
+    const rawH =
       tile.kind === 'quantized-mesh'
         ? sampleQuantizedMeshAtUv(tile, c.u, 1 - c.vNorth)
         : sampleHeightmapAtUv(tile, c.u, c.vNorth);
+    const geoid = options.geoidOffsetMeters;
+    const h =
+      Number.isFinite(rawH) && geoid !== undefined
+        ? rawH + (typeof geoid === 'function' ? geoid(c.lon, c.lat) : geoid)
+        : rawH;
     heights[c.idx] = h;
     if (Number.isFinite(h)) {
       if (h < minHeight) minHeight = h;
