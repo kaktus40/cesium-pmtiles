@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>cesium-pmtiles × cesiumjs-open-sensor — Paris 3D</title>
+  <link rel="stylesheet" href="./cesium/Widgets/widgets.css" />
+  <style>
+    html, body, #cesiumContainer { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; background: #0b1020; font-family: system-ui, -apple-system, sans-serif; }
+    #hud {
+      position: absolute; top: 12px; left: 12px; z-index: 10; max-width: 420px;
+      background: rgba(15, 23, 42, 0.88); color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 10px; padding: 12px 14px; font-size: 13px; line-height: 1.45; backdrop-filter: blur(8px);
+    }
+    #hud h1 { margin: 0 0 6px; font-size: 15px; color: #38bdf8; }
+    #hud .status { color: #cbd5e1; margin-top: 6px; }
+    #hud .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; background: rgba(56, 189, 248, 0.16); color: #7dd3fc; font-size: 11px; margin-right: 6px; }
+  </style>
+  <script>window.CESIUM_BASE_URL = './cesium/';</script>
+  <script src="./cesium/Cesium.js"></script>
+</head>
+<body>
+  <div id="cesiumContainer"></div>
+  <div id="hud">
+    <h1>cesium-pmtiles × cesiumjs-open-sensor</h1>
+    <div>
+      <span class="pill">PMTiles Terrain</span>
+      <span class="pill">3D Tiles 1.1</span>
+      <span class="pill">sampleElevationGrid</span>
+    </div>
+    <div id="status" class="status">Loading Paris PMTiles terrain, imagery &amp; buildings…</div>
+  </div>
+  <script type="module">
+    import {
+      ShardedPMTilesSource,
+      PMTilesTerrainProvider,
+      PMTilesImageryProvider,
+      installPMTilesResourceHook,
+      createOfflineViewer,
+      sampleElevationGrid,
+    } from './dist/index.js';
+
+    const statusEl = document.getElementById('status');
+    const isPages = location.hostname.endsWith('.github.io');
+    const DATA_BASE = isPages
+      ? 'https://pub-0b615742871545cc87052e2450dd9f44.r2.dev/data'
+      : new URL('./data', window.location.href).toString();
+
+    async function main() {
+      const terrainSource = new ShardedPMTilesSource({
+        url: `${DATA_BASE}/terrain_1m_z18.pmtiles`,
+        tileFormat: 'terrain',
+        yScheme: 'tms',
+        persistentCache: true,
+      });
+      const imagerySource = new ShardedPMTilesSource({
+        url: `${DATA_BASE}/imagery_15cm_z18.shards.json`,
+        tileFormat: 'webp',
+        yScheme: 'tms',
+      });
+      const buildingsSource = new ShardedPMTilesSource({
+        url: `${DATA_BASE}/buildings_3dtiles.shards.json`,
+        tileFormat: 'glb',
+        yScheme: 'xyz',
+      });
+
+      installPMTilesResourceHook(Cesium.Resource, new Map([['buildings', buildingsSource]]));
+
+      const parisRect = Cesium.Rectangle.fromDegrees(2.199137, 48.806536, 2.485925, 48.915003);
+      const terrainProvider = new PMTilesTerrainProvider({ source: terrainSource, cesium: Cesium });
+      const imageryProvider = new PMTilesImageryProvider({
+        source: imagerySource,
+        cesium: Cesium,
+        minimumLevel: 0,
+        maximumLevel: 18,
+        rectangle: parisRect,
+      });
+      await Promise.all([terrainProvider.readyPromise, imageryProvider.readyPromise]);
+
+      const viewer = createOfflineViewer({
+        cesium: Cesium,
+        container: 'cesiumContainer',
+        terrainProvider,
+        imageryProvider: false,
+        viewerOptions: { requestRenderMode: false },
+      });
+      viewer.imageryLayers.addImageryProvider(imageryProvider);
+
+      const tileset = await Cesium.Cesium3DTileset.fromUrl('pmtiles://buildings/tileset.json');
+      viewer.scene.primitives.add(tileset);
+
+      // Frame Eiffel Tower / Champ-de-Mars
+      const origin = Cesium.Cartesian3.fromDegrees(2.2945, 48.8584, 340);
+      viewer.camera.setView({
+        destination: Cesium.Cartesian3.fromDegrees(2.288, 48.853, 520),
+        orientation: {
+          heading: Cesium.Math.toRadians(35),
+          pitch: Cesium.Math.toRadians(-22),
+          roll: 0,
+        },
+      });
+
+      // Sample a 32x32 local elevation grid directly from PMTilesTerrainProvider
+      const grid = await sampleElevationGrid({
+        provider: terrainProvider,
+        west: 2.288,
+        south: 48.853,
+        east: 2.301,
+        north: 48.863,
+        width: 32,
+        height: 32,
+        level: 15,
+      });
+
+      // Load cesiumjs-open-sensor from CDN (esm.sh) with an offline fallback
+      try {
+        const sensors = await import('https://esm.sh/cesiumjs-open-sensor@2.5.0?external=cesium');
+        sensors.configureCesium(Cesium);
+        // Use 'webgl2' explicitly: cesiumjs-open-sensor@2.5.0's WebGPU WGSL
+        // compute shader uses `let meta = ...`, which newer Chrome/Dawn rejects
+        // as a WGSL reserved keyword.
+        const manager = new sensors.SensorManager(viewer.scene, { backend: 'webgl2' });
+        await manager.initializeGpu();
+        let clipmapMode = 'globe-readback';
+        if (typeof manager.attachHeightGrid === 'function') {
+          manager.attachHeightGrid(grid);
+          clipmapMode = 'direct height-grid';
+        } else if (typeof manager.attachLocalTerrainClipmap === 'function') {
+          manager.attachLocalTerrainClipmap(viewer.scene.globe, origin, 1200, {
+            width: 128,
+            height: 128,
+          });
+        }
+        const sensor = sensors.DetailedSensor.conic({
+          id: 'eiffel-radar',
+          modelMatrix: Cesium.Transforms.eastNorthUpToFixedFrame(origin),
+          outerHalfAngle: Cesium.Math.toRadians(38),
+          zMax: 1200,
+        });
+        manager.add(sensor);
+        statusEl.textContent =
+          `Ready: elevation grid ${grid.width}×${grid.height} (${grid.minHeight.toFixed(1)}–${grid.maxHeight.toFixed(1)} m, ${clipmapMode}) + cesiumjs-open-sensor active.`;
+      } catch {
+        // Offline / air-gapped fallback: render a translucent Cesium cone preview
+        viewer.entities.add({
+          position: origin,
+          cylinder: {
+            length: 450,
+            topRadius: 1,
+            bottomRadius: 280,
+            material: Cesium.Color.CYAN.withAlpha(0.28),
+            outline: true,
+            outlineColor: Cesium.Color.CYAN.withAlpha(0.7),
+          },
+        });
+        statusEl.textContent =
+          `Offline fallback: elevation grid ${grid.width}×${grid.height} (${grid.minHeight.toFixed(1)}–${grid.maxHeight.toFixed(1)} m) sampled from PMTiles; CDN unreachable.`;
+      }
+    }
+
+    main().catch((err) => {
+      statusEl.textContent = `Error: ${err?.message ?? err}`;
+    });
+  </script>
+</body>
+</html>
