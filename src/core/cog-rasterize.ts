@@ -731,8 +731,23 @@ function interpolatePalette(
   return [last[1], last[2], last[3]];
 }
 
+const SLOPE_STOPS: ReadonlyArray<readonly [number, number, number, number]> = [
+  [0.0, 44, 162, 95],
+  [0.33, 254, 224, 139],
+  [0.66, 252, 141, 89],
+  [1.0, 215, 48, 39],
+];
+
+const ASPECT_WHEEL: ReadonlyArray<readonly [number, number, number, number]> = [
+  [0.0, 59, 130, 246],   // North
+  [0.25, 34, 197, 94],   // East
+  [0.5, 245, 158, 11],   // South
+  [0.75, 217, 70, 239],  // West
+  [1.0, 59, 130, 246],   // North wrap
+];
+
 interface PreparedDemRender {
-  mode: 'colormap' | 'hillshade';
+  mode: 'colormap' | 'hillshade' | 'slope' | 'aspect' | 'contour';
   minElev: number;
   invSpan: number;
   palette: 'terrain' | 'viridis' | 'grayscale';
@@ -742,6 +757,11 @@ interface PreparedDemRender {
   lx: number;
   ly: number;
   lz: number;
+  minSlopeDeg: number;
+  invSlopeSpan: number;
+  intervalMeters: number;
+  majorIntervalMeters: number;
+  lineColor: [number, number, number, number];
 }
 
 /** Precompute per-tile DEM rendering constants outside the per-pixel loop. */
@@ -763,17 +783,34 @@ function prepareDemRender(
   const zFactor = demRender.zFactor ?? 1;
   const zenithRad = ((90 - (demRender.altitudeDeg ?? 45)) * Math.PI) / 180;
   const azimuthRad = ((demRender.azimuthDeg ?? 315) * Math.PI) / 180;
+  const minSlopeDeg = demRender.minSlopeDeg ?? 0;
+  const maxSlopeDeg = demRender.maxSlopeDeg ?? 60;
+  const slopeSpan = maxSlopeDeg - minSlopeDeg;
+  const intervalMeters = Math.max(0.1, demRender.intervalMeters ?? 50);
+  const majorEvery = Math.max(1, Math.round(demRender.majorEvery ?? 5));
+  const paletteStops =
+    demRender.mode === 'slope' && !demRender.palette
+      ? SLOPE_STOPS
+      : palette === 'viridis'
+        ? VIRIDIS_STOPS
+        : TERRAIN_STOPS;
+
   return {
     mode: demRender.mode,
     minElev,
     invSpan: span > 0 ? 1 / span : 0,
     palette,
-    paletteStops: palette === 'viridis' ? VIRIDIS_STOPS : TERRAIN_STOPS,
+    paletteStops,
     invTwoCellX: zFactor / (2 * cellX),
     invTwoCellY: zFactor / (2 * cellY),
     lx: Math.sin(zenithRad) * Math.sin(azimuthRad),
     ly: Math.sin(zenithRad) * Math.cos(azimuthRad),
     lz: Math.cos(zenithRad),
+    minSlopeDeg,
+    invSlopeSpan: slopeSpan > 0 ? 1 / slopeSpan : 0,
+    intervalMeters,
+    majorIntervalMeters: intervalMeters * majorEvery,
+    lineColor: demRender.lineColor ?? [40, 35, 30, 180],
   };
 }
 
@@ -806,15 +843,74 @@ function renderDemPixel(
     return;
   }
 
-  // Hillshade mode: central-difference gradient in metres + Lambertian dot product.
+  // Neighbour elevation samples shared by contour, slope, aspect, and hillshade.
   const hW = sampleSource(source, px - 1, py)?.[0] ?? center;
   const hE = sampleSource(source, px + 1, py)?.[0] ?? center;
   const hN = sampleSource(source, px, py - 1)?.[0] ?? center;
   const hS = sampleSource(source, px, py + 1)?.[0] ?? center;
 
+  if (dem.mode === 'contour') {
+    const binC = Math.floor(center / dem.intervalMeters);
+    const crossesMinor =
+      Math.floor(hE / dem.intervalMeters) !== binC ||
+      Math.floor(hS / dem.intervalMeters) !== binC;
+    if (!crossesMinor) return; // transparent outside contour lines
+
+    const majorC = Math.floor(center / dem.majorIntervalMeters);
+    const crossesMajor =
+      Math.floor(hE / dem.majorIntervalMeters) !== majorC ||
+      Math.floor(hS / dem.majorIntervalMeters) !== majorC;
+    rgba[out] = dem.lineColor[0];
+    rgba[out + 1] = dem.lineColor[1];
+    rgba[out + 2] = dem.lineColor[2];
+    rgba[out + 3] = crossesMajor ? 255 : dem.lineColor[3];
+    return;
+  }
+
   const dzdx = (hE - hW) * dem.invTwoCellX;
   const dzdy = (hS - hN) * dem.invTwoCellY;
 
+  if (dem.mode === 'slope') {
+    const slopeDeg = (Math.atan(Math.hypot(dzdx, dzdy)) * 180) / Math.PI;
+    const t =
+      dem.invSlopeSpan > 0
+        ? Math.max(0, Math.min(1, (slopeDeg - dem.minSlopeDeg) * dem.invSlopeSpan))
+        : 0;
+    if (dem.palette === 'grayscale') {
+      const v = Math.round(t * 255);
+      rgba[out] = v;
+      rgba[out + 1] = v;
+      rgba[out + 2] = v;
+      rgba[out + 3] = 255;
+      return;
+    }
+    const [r, g, b] = interpolatePalette(t, dem.paletteStops);
+    rgba[out] = r;
+    rgba[out + 1] = g;
+    rgba[out + 2] = b;
+    rgba[out + 3] = 255;
+    return;
+  }
+
+  if (dem.mode === 'aspect') {
+    if (Math.abs(dzdx) < 1e-7 && Math.abs(dzdy) < 1e-7) {
+      rgba[out] = 128;
+      rgba[out + 1] = 128;
+      rgba[out + 2] = 128;
+      rgba[out + 3] = 255;
+      return;
+    }
+    // Compass azimuth clockwise from North (0 = North, 90 = East, 180 = South, 270 = West).
+    const deg = ((Math.atan2(dzdx, -dzdy) * 180) / Math.PI + 360) % 360;
+    const [r, g, b] = interpolatePalette(deg / 360, ASPECT_WHEEL);
+    rgba[out] = r;
+    rgba[out + 1] = g;
+    rgba[out + 2] = b;
+    rgba[out + 3] = 255;
+    return;
+  }
+
+  // Hillshade mode: central-difference gradient in metres + Lambertian dot product.
   const norm = Math.sqrt(dzdx * dzdx + dzdy * dzdy + 1);
   const dot = Math.max(0, (-dzdx * dem.lx + dzdy * dem.ly + dem.lz) / norm);
   const shade = Math.max(0, Math.min(255, Math.round(dot * 255)));

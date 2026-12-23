@@ -42,6 +42,14 @@ import {
 } from '../core/provider-stats';
 import { PromiseLruCache } from '../core/promise-lru-cache';
 import { ShardedPMTilesSource } from '../core/sharded-source';
+import {
+  DecodedHeightGrid,
+  DecodedRgbaImage,
+  decodeImageBytesToRgba,
+  decodeTerrainRgbPixels,
+  resampleHeightGrid,
+  TerrainRgbEncoding,
+} from '../core/terrain-rgb';
 import { YScheme } from '../core/types';
 import { DecodedQuantizedMesh, decodeQuantizedMesh } from './quantized-mesh';
 import {
@@ -56,6 +64,7 @@ import {
 import type {
   Credit,
   Event as CesiumEvent,
+  HeightmapTerrainData,
   QuantizedMeshTerrainData,
   TileAvailability,
   TilingScheme,
@@ -105,6 +114,29 @@ export interface PMTilesTerrainProviderOptions {
    */
   maximumLevel?: number;
   /**
+   * Terrain tile payload encoding (default: `'quantized-mesh'`).
+   * `'terrain-rgb'` (Mapbox) and `'terrarium'` (Mapzen/AWS) decode PNG/WebP
+   * RGB tiles exclusively into `Cesium.HeightmapTerrainData` (never generating
+   * `quantized-mesh` on the fly).
+   */
+  encoding?: 'quantized-mesh' | TerrainRgbEncoding;
+  /**
+   * Tiling scheme override (`'geographic'` or `'web-mercator'`). Defaults to
+   * `'geographic'` for `'quantized-mesh'` and `'web-mercator'` for
+   * `'terrain-rgb'` / `'terrarium'`.
+   */
+  tilingScheme?: 'geographic' | 'web-mercator';
+  /**
+   * Constant vertical geoid offset in metres added to decoded elevations in
+   * `'terrain-rgb'` / `'terrarium'` mode (`H_ellipsoidal = H_orthometric + N`).
+   * Defaults to `layer.json.geoidOffsetMeters` when present.
+   */
+  geoidOffsetMeters?: number;
+  /** Output heightmap grid size per tile in `'terrain-rgb'` / `'terrarium'` mode (default: `65`). */
+  heightmapSize?: number;
+  /** Optional custom image decoder callback for `'terrain-rgb'` / `'terrarium'` mode (useful in Node/tests). */
+  decodeRgba?: (bytes: Uint8Array) => Promise<DecodedRgbaImage>;
+  /**
    * Bandwidth-aware adaptive quality (opt-in, parity with the COG
    * terrain provider): time the archive init and each uncached tile
    * load; slow loads lower the served level cap (one level per slow
@@ -141,6 +173,11 @@ export class PMTilesTerrainProvider {
   readonly readyPromise: Promise<boolean>;
 
   private readonly Cesium: typeof import('cesium');
+  private readonly encoding: 'quantized-mesh' | TerrainRgbEncoding;
+  private readonly schemeKind: 'geographic' | 'web-mercator';
+  private geoidOffsetMeters: number;
+  private readonly heightmapSize: number;
+  private readonly decodeRgba: (bytes: Uint8Array) => Promise<DecodedRgbaImage>;
   private readonly requestYScheme: YScheme;
   private readonly prefetchNeighbors: boolean;
   /** Pan-direction tracker: favours prefetch along the movement direction. */
@@ -150,6 +187,7 @@ export class PMTilesTerrainProvider {
    * Absences (`null`) and failures self-evict, so later requests retry.
    */
   private readonly meshCache: PromiseLruCache<DecodedQuantizedMesh | null>;
+  private readonly heightCache: PromiseLruCache<DecodedHeightGrid | null>;
   /** Observability counters (see `core/provider-stats.ts`); read via {@link getStats}. */
   private readonly _stats = new ProviderStatsCollector();
   private layerJson: Record<string, unknown> = {};
@@ -158,7 +196,17 @@ export class PMTilesTerrainProvider {
     const Cesium = options.cesium;
     this.Cesium = Cesium;
     this.source = options.source;
-    this.tilingScheme = new Cesium.GeographicTilingScheme();
+    this.encoding = options.encoding ?? 'quantized-mesh';
+    this.schemeKind =
+      options.tilingScheme ??
+      (this.encoding === 'quantized-mesh' ? 'geographic' : 'web-mercator');
+    this.tilingScheme =
+      this.schemeKind === 'web-mercator'
+        ? new Cesium.WebMercatorTilingScheme()
+        : new Cesium.GeographicTilingScheme();
+    this.geoidOffsetMeters = options.geoidOffsetMeters ?? 0;
+    this.heightmapSize = Math.max(2, Math.floor(options.heightmapSize ?? 65));
+    this.decodeRgba = options.decodeRgba ?? decodeImageBytesToRgba;
     this.errorEvent = new Cesium.Event();
     this.credit = options.credit ? new Cesium.Credit(options.credit) : undefined;
     this.hasWaterMask = options.requestWaterMask ?? false;
@@ -167,6 +215,10 @@ export class PMTilesTerrainProvider {
     this.meshCache = new PromiseLruCache<DecodedQuantizedMesh | null>(
       Math.max(0, options.tileCacheMaxEntries ?? 96),
       { isCacheable: (mesh) => mesh !== null },
+    );
+    this.heightCache = new PromiseLruCache<DecodedHeightGrid | null>(
+      Math.max(0, options.tileCacheMaxEntries ?? 96),
+      { isCacheable: (grid) => grid !== null },
     );
     this.prefetchNeighbors = options.prefetchNeighbors ?? false;
     this.maximumLevel = Math.max(0, Math.floor(options.maximumLevel ?? 22) || 0);
@@ -200,12 +252,28 @@ export class PMTilesTerrainProvider {
 
   private async initialize(): Promise<boolean> {
     await this.source.init();
-    const rawMeta = await this.source.getMetadataResource('layer.json');
+    let rawMeta: unknown;
+    try {
+      rawMeta = await this.source.getMetadataResource('layer.json');
+    } catch {
+      rawMeta = undefined;
+    }
+    const archiveMeta =
+      !rawMeta && this.encoding !== 'quantized-mesh'
+        ? ((await this.source.getMetadata().catch(() => ({}))) as Record<string, unknown>)
+        : {};
     const meta =
       typeof rawMeta === 'string'
         ? (JSON.parse(rawMeta) as Record<string, unknown>)
-        : ((rawMeta as Record<string, unknown>) ?? {});
+        : ((rawMeta as Record<string, unknown>) ?? archiveMeta ?? {});
     this.layerJson = meta;
+    if (
+      this.geoidOffsetMeters === 0 &&
+      typeof meta.geoidOffsetMeters === 'number' &&
+      Number.isFinite(meta.geoidOffsetMeters)
+    ) {
+      this.geoidOffsetMeters = meta.geoidOffsetMeters;
+    }
 
     let derivedMaximumLevel = this.maximumLevel;
     if (typeof this.layerJson.maxzoom === 'number' && Number.isFinite(this.layerJson.maxzoom)) {
@@ -302,7 +370,7 @@ export class PMTilesTerrainProvider {
           continue;
         }
       }
-      const grid = tileGridBounds(this.tilingScheme, level, 'geographic');
+      const grid = tileGridBounds(this.tilingScheme, level, this.schemeKind);
       this.availability.addAvailableTileRange(level, grid.minX, grid.minY, grid.maxX, grid.maxY);
     }
   }
@@ -329,6 +397,39 @@ export class PMTilesTerrainProvider {
       return this.availability.isTileAvailable(level, x, y);
     }
     return true;
+  }
+
+  /**
+   * Fetch + decode one RGB-encoded elevation tile (`terrain-rgb` / `terrarium`)
+   * into a resampled `DecodedHeightGrid`.
+   */
+  private decodeHeightTile(
+    x: number,
+    y: number,
+    level: number,
+  ): Promise<DecodedHeightGrid | null> {
+    const key = `${level}/${x}/${y}`;
+    if (this.heightCache.get(key)) this._stats.recordCacheHit();
+    else this._stats.recordCacheMiss();
+    const load = async (): Promise<DecodedHeightGrid | null> => {
+      const tile = await this.source.getTile(level, x, y, this.requestYScheme);
+      if (!tile) return null;
+      const rgba = await this.decodeRgba(new Uint8Array(tile.data));
+      const decoded = decodeTerrainRgbPixels(rgba.data, rgba.width, rgba.height, {
+        encoding: this.encoding as TerrainRgbEncoding,
+        geoidOffsetMeters: this.geoidOffsetMeters,
+      });
+      return resampleHeightGrid(decoded, this.heightmapSize, this.heightmapSize);
+    };
+    const aq = this.adaptiveQuality;
+    return this.heightCache.getOrLoad(key, async () => {
+      if (!aq) return load();
+      try {
+        return await aq.measure(load);
+      } finally {
+        this.syncAdaptiveMaximumLevel();
+      }
+    });
   }
 
   /**
@@ -393,7 +494,7 @@ export class PMTilesTerrainProvider {
     x: number,
     y: number,
     level: number,
-  ): Promise<QuantizedMeshTerrainData | undefined> {
+  ): Promise<QuantizedMeshTerrainData | HeightmapTerrainData | undefined> {
     this._stats.recordRequest();
     // Above the adaptive cap (or the configured ceiling) Cesium
     // should already have been told "no data"; direct callers get
@@ -402,6 +503,37 @@ export class PMTilesTerrainProvider {
       this._stats.recordAdaptiveCappedRequest();
       return undefined;
     }
+    const avail = this.availability as unknown as {
+      computeChildMaskForTile?: (level: number, x: number, y: number) => number;
+    };
+    const childTileMask =
+      typeof avail.computeChildMaskForTile === 'function'
+        ? avail.computeChildMaskForTile(level, x, y)
+        : 15;
+
+    if (this.encoding !== 'quantized-mesh') {
+      let heightGrid: DecodedHeightGrid | null;
+      try {
+        heightGrid = await this.decodeHeightTile(x, y, level);
+      } catch (err) {
+        this._stats.recordFailure();
+        throw err;
+      }
+      if (!heightGrid) return undefined;
+      const heightmapOptions: ConstructorParameters<
+        typeof this.Cesium.HeightmapTerrainData
+      >[0] & { minimumHeight: number; maximumHeight: number } = {
+        buffer: heightGrid.heights,
+        width: heightGrid.width,
+        height: heightGrid.height,
+        minimumHeight: heightGrid.minHeight,
+        maximumHeight: heightGrid.maxHeight,
+        childTileMask,
+        createdByUpsampling: false,
+      };
+      return new this.Cesium.HeightmapTerrainData(heightmapOptions);
+    }
+
     let mesh: DecodedQuantizedMesh | null;
     try {
       mesh = await this.decodeTileGeometry(x, y, level);
@@ -418,13 +550,6 @@ export class PMTilesTerrainProvider {
     // its runtime indexes typed arrays directly — passing the decoded
     // Uint16/32Arrays avoids copying large index buffers per tile.
     const skirtHeight = this.getLevelMaximumGeometricError(level) * 5.0;
-    const avail = this.availability as unknown as {
-      computeChildMaskForTile?: (level: number, x: number, y: number) => number;
-    };
-    const childTileMask =
-      typeof avail.computeChildMaskForTile === 'function'
-        ? avail.computeChildMaskForTile(level, x, y)
-        : 15;
     const orientedBoundingBox =
       typeof this.Cesium.OrientedBoundingBox?.fromRectangle === 'function' &&
       typeof this.tilingScheme.tileXYToRectangle === 'function'

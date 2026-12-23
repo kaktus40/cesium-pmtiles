@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>cesium-pmtiles — Lots 10, 12 &amp; 13 Visual Verification</title>
+  <link rel="stylesheet" href="./cesium/Widgets/widgets.css" />
+  <style>
+    html, body, #cesiumContainer { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; font-family: system-ui, sans-serif; }
+    #hud {
+      position: absolute; top: 12px; left: 12px; z-index: 10;
+      background: rgba(15, 23, 42, 0.9); color: #f8fafc;
+      padding: 12px 16px; border-radius: 8px; max-width: 460px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4); font-size: 13px; line-height: 1.5;
+    }
+    #hud h1 { margin: 0 0 8px; font-size: 15px; }
+    .item { margin: 4px 0; }
+    .pass { color: #4ade80; font-weight: 600; }
+    .fail { color: #f87171; font-weight: 600; }
+    .wait { color: #fbbf24; }
+  </style>
+</head>
+<body>
+  <div id="cesiumContainer"></div>
+  <div id="hud">
+    <h1>Lots 10, 12 &amp; 13 — Visual Verification</h1>
+    <div id="lot10" class="item wait">Lot 10 (TerrainRGB/Terrarium Heightmap): running...</div>
+    <div id="lot12" class="item wait">Lot 12 (loadLayersManifest Paris scene): running...</div>
+    <div id="lot13" class="item wait">Lot 13 (COPC HTTP Range octree): running...</div>
+  </div>
+  <script src="./cesium/Cesium.js"></script>
+  <script type="module">
+    import {
+      PMTilesTerrainProvider,
+      createOfflineViewer,
+      loadLayersManifest,
+      queryCopcOctree,
+      readCopcHeader,
+    } from './dist/index.js';
+
+    const setStatus = (id, ok, text) => {
+      const el = document.getElementById(id);
+      el.className = `item ${ok ? 'pass' : 'fail'}`;
+      el.textContent = `${ok ? 'PASS' : 'FAIL'} — ${text}`;
+    };
+
+    const viewer = createOfflineViewer({
+      cesium: Cesium,
+      container: 'cesiumContainer',
+      imageryProvider: false,
+      viewerOptions: { requestRenderMode: false },
+    });
+
+    // Lot 12: loadLayersManifest mounts terrain + TMS WebP ortho + 3D Tiles buildings on Paris
+    try {
+      const loaded = await loadLayersManifest({
+        terrain: { url: './data/terrain_1m_z18.pmtiles', yScheme: 'tms', geoidOffsetMeters: 45 },
+        imagery: [{
+          id: 'ortho',
+          url: './data/imagery_15cm_z18.shards.json',
+          yScheme: 'tms',
+          tileFormat: 'webp',
+          alpha: 1.0,
+        }],
+        tiles3d: [{ id: 'buildings', url: './data/buildings_3dtiles.shards.json' }],
+      }, { cesium: Cesium, viewer });
+
+      viewer.camera.setView({
+        destination: Cesium.Cartesian3.fromDegrees(2.2945, 48.8565, 1600),
+        orientation: { heading: 0, pitch: Cesium.Math.toRadians(-65), roll: 0 },
+      });
+      const imgProv = loaded.imageryLayers[0]?.imageryProvider;
+      setStatus(
+        'lot12',
+        loaded.imageryLayers.length === 1 && loaded.tilesets.length === 1 && !!loaded.terrainProvider,
+        `Lot 12 (loadLayersManifest): ${loaded.imageryLayers.length} imagery, ${loaded.tilesets.length} tileset, terrain active`,
+      );
+      if (imgProv && typeof imgProv.getStats === 'function') {
+        setTimeout(() => {
+          const st = imgProv.getStats();
+          document.getElementById('lot12').textContent += ` | img req=${st.requests} hit=${st.cacheHits} miss=${st.cacheMisses} fail=${st.failures}`;
+        }, 2500);
+      }
+    } catch (err) {
+      setStatus('lot12', false, `Lot 12 error: ${err?.message ?? err}`);
+    }
+
+    // Lot 10: PMTilesTerrainProvider Terrarium -> HeightmapTerrainData (exact 1545 m)
+    try {
+      const rgba = new Uint8Array(4 * 4 * 4);
+      for (let i = 0; i < 16; i++) {
+        rgba[i * 4] = 133;
+        rgba[i * 4 + 1] = 220;
+        rgba[i * 4 + 2] = 0;
+        rgba[i * 4 + 3] = 255;
+      }
+      const fakeSrc = {
+        init: async () => {},
+        getMetadataResource: async () => undefined,
+        getMetadata: async () => ({ maxzoom: 12, scheme: 'xyz' }),
+        getTile: async () => ({ data: new Uint8Array([1]), isGzipped: false }),
+      };
+      const tp = new PMTilesTerrainProvider({
+        source: fakeSrc,
+        cesium: Cesium,
+        encoding: 'terrarium',
+        geoidOffsetMeters: 45,
+        decodeRgba: async () => ({ data: rgba, width: 4, height: 4 }),
+      });
+      await tp.readyPromise;
+      const hm = await tp.requestTileGeometry(2076, 1408, 12);
+      const sample = await Cesium.sampleTerrain(tp, 12, [Cesium.Cartographic.fromDegrees(2.2945, 48.8584)]);
+      const h = sample[0]?.height ?? 0;
+      setStatus(
+        'lot10',
+        hm instanceof Cesium.HeightmapTerrainData && Math.abs(h - 1545) < 0.1,
+        `Lot 10 (Terrarium Heightmap): sampleTerrain = ${h.toFixed(2)} m (1500 + 45 geoid)`,
+      );
+    } catch (err) {
+      setStatus('lot10', false, `Lot 10 error: ${err?.message ?? err}`);
+    }
+
+    // Lot 13: COPC LAS 1.4 header + octree HTTP Range query -> cyan 3D box over Eiffel Tower
+    try {
+      const buf = new Uint8Array(549);
+      const dv = new DataView(buf.buffer);
+      buf.set([0x4c, 0x41, 0x53, 0x46], 0);
+      buf[24] = 1; buf[25] = 4;
+      dv.setUint16(94, 375, true); dv.setUint32(96, 485, true); dv.setUint32(100, 1, true);
+      buf[104] = 7; dv.setUint16(105, 36, true); dv.setBigUint64(247, 1500n, true);
+      'copc'.split('').forEach((ch, i) => { buf[377 + i] = ch.charCodeAt(0); });
+      dv.setUint16(393, 1, true); dv.setUint16(395, 56, true);
+      dv.setFloat64(429, 50, true); dv.setFloat64(437, 50, true); dv.setFloat64(445, 50, true);
+      dv.setFloat64(453, 50, true); dv.setFloat64(461, 1, true);
+      dv.setBigUint64(469, 485n, true); dv.setBigUint64(477, 64n, true);
+      dv.setInt32(485, 1, true); dv.setBigInt64(501, 1024n, true);
+      dv.setInt32(509, 512, true); dv.setInt32(513, 1000, true);
+      const fetcher = { fetchRange: async (_u, s, e) => ({ data: buf.slice(Number(s), Number(e) + 1).buffer }) };
+      const hdr = await readCopcHeader('cloud.copc.laz', fetcher);
+      const nodes = await queryCopcOctree('cloud.copc.laz', fetcher, hdr, { minX: 5, minY: 5, minZ: 5, maxX: 25, maxY: 25, maxZ: 25 });
+      viewer.entities.add({
+        position: Cesium.Cartesian3.fromDegrees(2.2945, 48.8584, 150),
+        box: {
+          dimensions: new Cesium.Cartesian3(80, 80, 80),
+          material: Cesium.Color.CYAN.withAlpha(0.45),
+          outline: true,
+        },
+      });
+      setStatus(
+        'lot13',
+        hdr.pointCount === 1500n && nodes.length === 1 && nodes[0]?.pointCount === 1000,
+        `Lot 13 (COPC Range): ${hdr.pointCount} pts, ${nodes.length} octree node (${nodes[0]?.pointCount} pts)`,
+      );
+    } catch (err) {
+      setStatus('lot13', false, `Lot 13 error: ${err?.message ?? err}`);
+    }
+  </script>
+</body>
+</html>

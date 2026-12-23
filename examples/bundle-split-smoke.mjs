@@ -75,10 +75,10 @@ function analyse(entry) {
 function main() {
   // Budgets = measured graph bytes (v0.6.0: 120328 / 186205 / 285805 / 305646) + ~5% headroom.
   const entries = [
-    { label: 'dist/pmtiles.js (PMTiles-only)', file: join(DIST, 'pmtiles.js'), budgetBytes: 130_000 },
+    { label: 'dist/pmtiles.js (PMTiles-only)', file: join(DIST, 'pmtiles.js'), budgetBytes: 138_000 },
     { label: 'dist/cog.js (COG-only)', file: join(DIST, 'cog.js'), budgetBytes: 205_000 },
-    { label: 'dist/cesium/index.js (full Cesium)', file: join(DIST, 'cesium', 'index.js'), budgetBytes: 312_000 },
-    { label: 'dist/index.js (root, full API)', file: join(DIST, 'index.js'), budgetBytes: 335_000 },
+    { label: 'dist/cesium/index.js (full Cesium)', file: join(DIST, 'cesium', 'index.js'), budgetBytes: 335_000 },
+    { label: 'dist/index.js (root, full API)', file: join(DIST, 'index.js'), budgetBytes: 365_000 },
   ];
   for (const { file } of entries) {
     if (!existsSync(file)) {

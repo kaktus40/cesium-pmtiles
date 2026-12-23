@@ -476,6 +476,9 @@ await fgbLoader.refresh();
   });
   ```
 - **Vertical datum / geoid offset (`geoidOffsetMeters`)**: pass `geoidOffsetMeters: 45` (or `(lon, lat) => offset`) to `CogTerrainProvider` or `sampleElevationGrid` when converting orthometric DEMs (EGM96/EGM2008/IGN69) to WGS84 ellipsoidal heights.
+- **DEM terrain analysis (`slope`, `aspect`, `contour`)**: pass `demRender: { mode: 'slope' | 'aspect' | 'contour', intervalMeters: 50 }` to `CogImageryProvider` (`contour` renders transparent pixels between iso-lines so you can drape it over orthoimagery).
+- **`TerrainRGB` & `Terrarium` PMTiles (`HeightmapTerrainData`)**: pass `encoding: 'terrain-rgb'` or `'terrarium'` (with optional `geoidOffsetMeters`) to `PMTilesTerrainProvider` to decode RGB elevation tiles into `Cesium.HeightmapTerrainData` without generating `quantized-mesh` on the fly.
+- **`cesium-sensors` & `cesium-gpuTiler` helpers**: use `sampleSensorClipmapGrid()`, `createTiles3dByteResolver()`, and `query3dTilesInBounds()` for `cesiumjs-open-sensor`, `loadLayersManifest(url, { cesium, viewer })` for `cesium-gpuTiler` `layers.json` manifests, and `readCopcHeader()` / `queryCopcOctree()` for `.copc.laz` HTTP `Range` octree queries.
 
 ---
 

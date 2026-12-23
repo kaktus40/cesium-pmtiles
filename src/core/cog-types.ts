@@ -283,20 +283,37 @@ export interface TiffMetadata {
 
 /** Options for on-the-fly single-band DEM visualization in `CogImageryProvider`. */
 export interface DemRenderOptions {
-  /** `'colormap'` maps elevation to a colour ramp; `'hillshade'` computes Lambertian relief shading. */
-  mode: 'colormap' | 'hillshade';
+  /**
+   * Visualization mode:
+   * - `'colormap'`: maps elevation to a colour ramp.
+   * - `'hillshade'`: Lambertian relief shading.
+   * - `'slope'`: terrain steepness in degrees (`0..maxSlopeDeg`).
+   * - `'aspect'`: terrain compass orientation (`0..360°` clockwise from North).
+   * - `'contour'`: transparent overlay with iso-elevation contour lines.
+   */
+  mode: 'colormap' | 'hillshade' | 'slope' | 'aspect' | 'contour';
   /** Minimum elevation in metres (defaults to `GDAL_METADATA` `STATISTICS_MINIMUM`, else `0`). */
   minElevation?: number;
   /** Maximum elevation in metres (defaults to `GDAL_METADATA` `STATISTICS_MAXIMUM`, else `3000`). */
   maxElevation?: number;
-  /** Colour palette for `'colormap'` mode (default: `'terrain'`). */
+  /** Colour palette for `'colormap'` / `'slope'` mode (default: `'terrain'` / slope ramp). */
   palette?: 'terrain' | 'viridis' | 'grayscale';
   /** Sun azimuth in degrees clockwise from north for `'hillshade'` mode (default: `315`). */
   azimuthDeg?: number;
   /** Sun altitude in degrees above horizon for `'hillshade'` mode (default: `45`). */
   altitudeDeg?: number;
-  /** Vertical exaggeration factor for `'hillshade'` mode (default: `1`). */
+  /** Vertical exaggeration factor for `'hillshade'` / `'slope'` / `'aspect'` (default: `1`). */
   zFactor?: number;
+  /** Minimum slope in degrees for `'slope'` mode (default: `0`). */
+  minSlopeDeg?: number;
+  /** Maximum slope in degrees for `'slope'` mode (default: `60`). */
+  maxSlopeDeg?: number;
+  /** Elevation interval in metres for `'contour'` mode (default: `50`). */
+  intervalMeters?: number;
+  /** Highlight every N-th contour as a major index contour (default: `5`). */
+  majorEvery?: number;
+  /** RGBA colour `[r, g, b, a]` for minor contour lines (default: `[40, 35, 30, 180]`). */
+  lineColor?: [number, number, number, number];
 }
 
 /** Options for two-band normalized spectral index rendering (`(A - B) / (A + B)`). */

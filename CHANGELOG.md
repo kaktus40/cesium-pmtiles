@@ -12,6 +12,25 @@ Trusted Publishing with `--provenance`). Note that npm only ever carried
 
 ## [Unreleased]
 
+## [0.6.3] — 2026-12-23
+
+### Added
+
+- **COG DEM `slope`, `aspect`, and `contour` modes** on `DemRenderOptions`
+  (`src/core/cog-rasterize.ts`, `src/core/cog-worker-job.ts`).
+- **RGB-encoded elevation PMTiles (`Terrain-RGB` and `Terrarium`)** on
+  `PMTilesTerrainProvider` (`encoding: 'terrain-rgb' | 'terrarium'`,
+  decoding exclusively into `Cesium.HeightmapTerrainData` via
+  `src/core/terrain-rgb.ts`).
+- **`cesium-sensors` integration helpers** (`src/cesium/sensor-bridge.ts`):
+  `sampleSensorClipmapGrid`, `createTiles3dByteResolver`, and
+  `query3dTilesInBounds`.
+- **`cesium-gpuTiler` `layers.json` manifest loader** (`loadLayersManifest`
+  in `src/cesium/layers-manifest.ts`) with automatic `geoidOffsetMeters`
+  propagation.
+- **COPC (`.copc.laz`) HTTP `Range` octree prototype** (`readCopcHeader`
+  and `queryCopcOctree` in `src/core/copc.ts`).
+
 ## [0.6.2] — 2026-12-19
 
 ### Added

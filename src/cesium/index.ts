@@ -11,6 +11,8 @@ export * from './vector-imagery-provider';
 export * from './terrain-provider';
 export * from './elevation-grid';
 export * from './fgb-layer';
+export * from './layers-manifest';
+export * from './sensor-bridge';
 export * from './resource-hook';
 export * from './quantized-mesh';
 export * from './building-style';

@@ -167,4 +167,69 @@ describe('DEM colormap and hillshade rendering', () => {
     expect(rgba[7]).toBe(255);
     expect(rgba[4]!).toBeGreaterThan(rgba[5]!);
   });
+
+  it('renders slope, aspect, and transparent contour lines from DEM gradients', () => {
+    // 3x3 ramp rising sharply eastward: [0, 50, 100] per 10m pixel
+    const ramp = new Float32Array([
+      0, 50, 100,
+      0, 50, 100,
+      0, 50, 100,
+    ]);
+    const flat = new Float32Array(9).fill(100);
+    const center = new Float32Array([15, 15]);
+
+    const slopeSteep = composeRasterTile({
+      sources: [makeDemSource(ramp, 3, 3)],
+      mode: 'single',
+      nativeCoords: center,
+      outputWidth: 1,
+      outputHeight: 1,
+      uint16StretchMax: 65535,
+      demRender: { mode: 'slope', palette: 'grayscale', minSlopeDeg: 0, maxSlopeDeg: 90 },
+    });
+    const slopeFlat = composeRasterTile({
+      sources: [makeDemSource(flat, 3, 3)],
+      mode: 'single',
+      nativeCoords: center,
+      outputWidth: 1,
+      outputHeight: 1,
+      uint16StretchMax: 65535,
+      demRender: { mode: 'slope', palette: 'grayscale', minSlopeDeg: 0, maxSlopeDeg: 90 },
+    });
+    expect(slopeFlat[0]).toBe(0);
+    expect(slopeSteep[0]!).toBeGreaterThan(150);
+
+    const aspectFlat = composeRasterTile({
+      sources: [makeDemSource(flat, 3, 3)],
+      mode: 'single',
+      nativeCoords: center,
+      outputWidth: 1,
+      outputHeight: 1,
+      uint16StretchMax: 65535,
+      demRender: { mode: 'aspect' },
+    });
+    expect(aspectFlat[0]).toBe(128);
+    expect(aspectFlat[3]).toBe(255);
+
+    const contourHit = composeRasterTile({
+      sources: [makeDemSource(ramp, 3, 3)],
+      mode: 'single',
+      nativeCoords: center,
+      outputWidth: 1,
+      outputHeight: 1,
+      uint16StretchMax: 65535,
+      demRender: { mode: 'contour', intervalMeters: 50, majorEvery: 1 },
+    });
+    const contourMiss = composeRasterTile({
+      sources: [makeDemSource(flat, 3, 3)],
+      mode: 'single',
+      nativeCoords: center,
+      outputWidth: 1,
+      outputHeight: 1,
+      uint16StretchMax: 65535,
+      demRender: { mode: 'contour', intervalMeters: 50 },
+    });
+    expect(contourHit[3]).toBe(255);
+    expect(contourMiss[3]).toBe(0);
+  });
 });

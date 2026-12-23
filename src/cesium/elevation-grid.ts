@@ -29,6 +29,7 @@ export interface ElevationSampleProvider {
   readonly readyPromise?: Promise<boolean>;
   readonly tilingScheme: TilingScheme;
   readonly maximumLevel: number;
+  getTileDataAvailable?(x: number, y: number, level: number): boolean;
   requestTileGeometry(x: number, y: number, level: number): Promise<unknown>;
 }
 
@@ -206,7 +207,14 @@ export async function sampleElevationGrid(
     const key = `${level}/${tx}/${ty}`;
     let p = tileCache.get(key);
     if (!p) {
-      p = provider.requestTileGeometry(tx, ty, level).then(extractTileData);
+      if (
+        typeof provider.getTileDataAvailable === 'function' &&
+        !provider.getTileDataAvailable(tx, ty, level)
+      ) {
+        p = Promise.resolve(null);
+      } else {
+        p = provider.requestTileGeometry(tx, ty, level).then(extractTileData).catch(() => null);
+      }
       tileCache.set(key, p);
     }
     return p;
