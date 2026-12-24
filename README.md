@@ -6,6 +6,10 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![TypeScript](https://img.shields.io/badge/TypeScript-ES2022-3178C6?logo=typescript&logoColor=white)
 
+<p align="center">
+  <img src="docs/assets/social-preview.png" alt="cesium-pmtiles — Zero-Backend PMTiles v3 &amp; Sharded Archives for CesiumJS" width="840" />
+</p>
+
 Zero-backend TypeScript client for accessing single-file (`.pmtiles`) or sharded (`<stem>.shards.json` + `*_pN.pmtiles`, up to 45–50 GB per shard) **PMTiles v3** archives directly from the browser via **HTTP `Range` (`206 Partial Content`)** requests, with first-class **CesiumJS** integration.
 
 ---
