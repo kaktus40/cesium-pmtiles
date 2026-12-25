@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>cesium-pmtiles — Static meta_sqlite (3D Tiles 1.1) Example</title>
+  <link rel="stylesheet" href="./cesium/Widgets/widgets.css" />
+  <style>
+    html, body, #cesiumContainer { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; font-family: system-ui, sans-serif; }
+    #panel {
+      position: absolute; top: 12px; left: 12px; z-index: 10;
+      background: rgba(15, 23, 42, 0.92); color: #f8fafc;
+      padding: 12px 16px; border-radius: 8px; max-width: 480px;
+      font-size: 13px; line-height: 1.5;
+    }
+    #panel h1 { margin: 0 0 6px; font-size: 15px; }
+    code { color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <div id="cesiumContainer"></div>
+  <div id="panel">
+    <h1>Static <code>meta_sqlite</code> 3D Tiles 1.1 Demo</h1>
+    <div id="status">Checking CORS / Range headers and mounting 3D Tiles...</div>
+  </div>
+  <script src="./cesium/Cesium.js"></script>
+  <script type="module">
+    import {
+      ShardedPMTilesSource,
+      createOfflineViewer,
+      createStaticSqlJsHttpvfsAdapter,
+      diagnoseRangeHost,
+      installPMTilesResourceHook,
+    } from './dist/index.js';
+
+    const statusEl = document.getElementById('status');
+    const shardsUrl = new URL('./data/buildings_3dtiles.shards.json', location.href).toString();
+    const sqliteUrl = new URL('./data/buildings_3dtiles_meta.sqlite', location.href).toString();
+
+    // 1. Verify CORS + HTTP Range headers on the static host (including ~60 MB SQLite files).
+    const diag = await diagnoseRangeHost(sqliteUrl).catch(() => null);
+    const rangeStatus = diag?.ok ? 'Range OK' : 'Range check skipped/unavailable (using static sub/*.json fallback)';
+
+    // 2. Configure turnkey sql.js-httpvfs adapter when sql.js-httpvfs assets are hosted alongside the page.
+    //    Replace workerUrl / wasmUrl / createDbWorker with your CDN or bundled sql.js-httpvfs copy.
+    const sqliteAdapter = createStaticSqlJsHttpvfsAdapter({
+      workerUrl: './vendor/sqlite.worker.js',
+      wasmUrl: './vendor/sql-wasm.wasm',
+      requestChunkSize: 4096,
+      createDbWorker: async () => ({
+        // Fallback stub in this offline demo; real deployments pass `createDbWorker` from `sql.js-httpvfs`.
+        db: { query: async () => [] },
+      }),
+    });
+
+    const source = new ShardedPMTilesSource({
+      url: shardsUrl,
+      sqliteAdapter,
+      persistentCache: true,
+    });
+
+    const viewer = createOfflineViewer({
+      cesium: Cesium,
+      container: 'cesiumContainer',
+      imageryProvider: false,
+      viewerOptions: { requestRenderMode: false },
+    });
+
+    installPMTilesResourceHook(Cesium.Resource, new Map([['buildings', source]]));
+    const tileset = await Cesium.Cesium3DTileset.fromUrl('pmtiles://buildings/tileset.json');
+    viewer.scene.primitives.add(tileset);
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(2.2945, 48.8565, 1400),
+      orientation: { heading: 0, pitch: Cesium.Math.toRadians(-60), roll: 0 },
+    });
+    statusEl.textContent = `Mounted pmtiles://buildings/tileset.json (${rangeStatus})`;
+  </script>
+</body>
+</html>

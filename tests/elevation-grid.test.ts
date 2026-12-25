@@ -3,7 +3,7 @@
  * interpolation, heightmap bilinear interpolation, and missing-tile handling).
  */
 import { describe, expect, it, vi } from 'vitest';
-import { sampleElevationGrid } from '../src/cesium';
+import { estimateElevationGridTiles, sampleElevationGrid } from '../src/cesium';
 
 function fakeTilingScheme() {
   return {
@@ -123,5 +123,57 @@ describe('sampleElevationGrid', () => {
     });
     expect(withGeoid.heights[0]).toBeCloseTo(15 + 40, 2);
     expect(withGeoid.heights[1]).toBeCloseTo(20 + 50, 2);
+  });
+
+  it('estimates tile count, bounds concurrency, and reports progress on wide grids', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const provider = {
+      tilingScheme: fakeTilingScheme(),
+      maximumLevel: 2,
+      requestTileGeometry: vi.fn(async () => {
+        inFlight++;
+        if (inFlight > maxInFlight) maxInFlight = inFlight;
+        await new Promise((r) => setTimeout(r, 5));
+        inFlight--;
+        return {
+          _buffer: new Float32Array(4).fill(50),
+          _width: 2,
+          _height: 2,
+        };
+      }),
+    };
+
+    const estimate = await estimateElevationGridTiles({
+      provider,
+      west: -170,
+      south: -80,
+      east: 170,
+      north: 80,
+      width: 8,
+      height: 4,
+      level: 2,
+    });
+    expect(estimate.level).toBe(2);
+    expect(estimate.tileCount).toBeGreaterThan(4);
+    expect(provider.requestTileGeometry).not.toHaveBeenCalled();
+
+    const progress: Array<[number, number]> = [];
+    await sampleElevationGrid({
+      provider,
+      west: -170,
+      south: -80,
+      east: 170,
+      north: 80,
+      width: 8,
+      height: 4,
+      level: 2,
+      concurrency: 2,
+      onProgress: (loaded, total) => progress.push([loaded, total]),
+    });
+
+    expect(maxInFlight).toBeLessThanOrEqual(2);
+    expect(progress).toHaveLength(estimate.tileCount);
+    expect(progress[progress.length - 1]).toEqual([estimate.tileCount, estimate.tileCount]);
   });
 });

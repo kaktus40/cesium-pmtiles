@@ -54,7 +54,8 @@ function resolveFilePath(urlPath) {
     urlPath === '/compat.html' ||
     urlPath === '/mvt-demo.html' ||
     urlPath === '/sensors.html' ||
-    urlPath === '/verify-lots.html'
+    urlPath === '/verify-lots.html' ||
+    urlPath === '/meta-sqlite.html'
   ) {
     // Cesium viewer itself plus the three phase host pages embedding it:
     // paris.html (Phase 1 — Paris PMTiles, Mode A/B tabs), cog.html

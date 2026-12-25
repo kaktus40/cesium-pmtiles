@@ -12,6 +12,18 @@ Trusted Publishing with `--provenance`). Note that npm only ever carried
 
 ## [Unreleased]
 
+## [0.6.4] — 2026-12-25
+
+### Added
+
+- **Turnkey static `meta_sqlite` helper (`createStaticSqlJsHttpvfsAdapter`)**
+  in `src/core/subtileset-resolver.ts` and static HTML demo
+  [meta-sqlite.html](examples/cesium-demo/meta-sqlite.html) for loading
+  `shards.json` + `meta_sqlite` datasets without a backend.
+- **Wide-grid `sampleElevationGrid` / `sampleSensorClipmapGrid` optimization**:
+  added `estimateElevationGridTiles()`, bounded `concurrency` (default `6`),
+  and `onProgress(loadedTiles, totalTiles)` in `src/cesium/elevation-grid.ts`.
+
 ## [0.6.3] — 2026-12-23
 
 ### Added

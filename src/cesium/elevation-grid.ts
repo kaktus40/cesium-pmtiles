@@ -28,7 +28,7 @@ import { tileGridBounds } from './tile-prefetch';
 export interface ElevationSampleProvider {
   readonly readyPromise?: Promise<boolean>;
   readonly tilingScheme: TilingScheme;
-  readonly maximumLevel: number;
+  readonly maximumLevel?: number;
   getTileDataAvailable?(x: number, y: number, level: number): boolean;
   requestTileGeometry(x: number, y: number, level: number): Promise<unknown>;
 }
@@ -56,6 +56,20 @@ export interface ElevationGridOptions {
    * sampled heights (`H_ellipsoidal = H_orthometric + geoidOffsetMeters`).
    */
   geoidOffsetMeters?: number | ((lonDeg: number, latDeg: number) => number);
+  /**
+   * Maximum number of terrain tiles fetched/decoded concurrently (default: `6`).
+   * Keeps memory and main-thread GC bounded on wide RF grids (5–20 km).
+   */
+  concurrency?: number;
+  /** Optional progress callback invoked after each unique terrain tile resolves. */
+  onProgress?: (loadedTiles: number, totalTiles: number) => void;
+}
+
+/** Tile count estimation returned by {@link estimateElevationGridTiles}. */
+export interface ElevationGridEstimate {
+  level: number;
+  tileCount: number;
+  tiles: Array<{ x: number; y: number; level: number }>;
 }
 
 /** Row-major elevation grid (north-to-south, west-to-east) in metres. */
@@ -180,6 +194,90 @@ function sampleHeightmapAtUv(hm: ExtractedHeightmap, uFrac: number, vNorthFrac: 
   return (1 - fy) * ((1 - fx) * h00 + fx * h10) + fy * ((1 - fx) * h01 + fx * h11);
 }
 
+interface CellRequest {
+  idx: number;
+  tx: number;
+  ty: number;
+  u: number;
+  vNorth: number;
+  lon: number;
+  lat: number;
+}
+
+async function prepareGridPlan(options: ElevationGridOptions): Promise<{
+  level: number;
+  cellRequests: CellRequest[];
+  uniqueCoords: Array<{ key: string; tx: number; ty: number }>;
+}> {
+  const { provider, west, south, east, north, width, height } = options;
+  if (width < 1 || height < 1 || !Number.isInteger(width) || !Number.isInteger(height)) {
+    throw new RangeError(`Invalid grid dimensions: ${width}x${height}`);
+  }
+  if (provider.readyPromise) {
+    await provider.readyPromise;
+  }
+
+  const maxLevel =
+    typeof provider.maximumLevel === 'number' && Number.isFinite(provider.maximumLevel)
+      ? provider.maximumLevel
+      : undefined;
+  const requestedLevel = options.level ?? maxLevel ?? 14;
+  const level = Math.max(
+    0,
+    maxLevel !== undefined
+      ? Math.min(maxLevel, Math.floor(requestedLevel))
+      : Math.floor(requestedLevel),
+  );
+  const grid = tileGridBounds(provider.tilingScheme, level, 'geographic');
+  const numX = grid.maxX + 1;
+  const numY = grid.maxY + 1;
+
+  const cellRequests: CellRequest[] = [];
+  const seen = new Set<string>();
+  const uniqueCoords: Array<{ key: string; tx: number; ty: number }> = [];
+
+  for (let row = 0; row < height; row++) {
+    const lat =
+      height === 1 ? (north + south) * 0.5 : north - (row / (height - 1)) * (north - south);
+    const vGlobal = (90 - lat) / 180;
+    const fy = Math.max(0, Math.min(numY - 1e-9, vGlobal * numY));
+    const ty = Math.floor(fy);
+    const vNorth = fy - ty;
+
+    for (let col = 0; col < width; col++) {
+      const lon =
+        width === 1 ? (west + east) * 0.5 : west + (col / (width - 1)) * (east - west);
+      const uGlobal = (lon + 180) / 360;
+      const fx = Math.max(0, Math.min(numX - 1e-9, uGlobal * numX));
+      const tx = Math.floor(fx);
+      const u = fx - tx;
+      cellRequests.push({ idx: row * width + col, tx, ty, u, vNorth, lon, lat });
+      const key = `${tx}/${ty}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        uniqueCoords.push({ key, tx, ty });
+      }
+    }
+  }
+
+  return { level, cellRequests, uniqueCoords };
+}
+
+/**
+ * Estimate the unique terrain tiles required for {@link sampleElevationGrid}
+ * without performing any network or tile-decoding requests.
+ */
+export async function estimateElevationGridTiles(
+  options: ElevationGridOptions,
+): Promise<ElevationGridEstimate> {
+  const { level, uniqueCoords } = await prepareGridPlan(options);
+  return {
+    level,
+    tileCount: uniqueCoords.length,
+    tiles: uniqueCoords.map((c) => ({ x: c.tx, y: c.ty, level })),
+  };
+}
+
 /**
  * Sample a regular WGS84 elevation grid from `PMTilesTerrainProvider` or `CogTerrainProvider`.
  *
@@ -190,17 +288,7 @@ export async function sampleElevationGrid(
   options: ElevationGridOptions,
 ): Promise<ElevationGridResult> {
   const { provider, west, south, east, north, width, height } = options;
-  if (width < 1 || height < 1 || !Number.isInteger(width) || !Number.isInteger(height)) {
-    throw new RangeError(`Invalid grid dimensions: ${width}x${height}`);
-  }
-  if (provider.readyPromise) {
-    await provider.readyPromise;
-  }
-
-  const level = Math.max(0, Math.min(provider.maximumLevel, Math.floor(options.level ?? provider.maximumLevel)));
-  const grid = tileGridBounds(provider.tilingScheme, level, 'geographic');
-  const numX = grid.maxX + 1;
-  const numY = grid.maxY + 1;
+  const { level, cellRequests, uniqueCoords } = await prepareGridPlan(options);
 
   const tileCache = new Map<string, Promise<ExtractedTile | null>>();
   const getTile = (tx: number, ty: number): Promise<ExtractedTile | null> => {
@@ -220,39 +308,23 @@ export async function sampleElevationGrid(
     return p;
   };
 
-  // Pre-collect needed tiles and sample every cell.
-  const cellRequests: Array<{
-    idx: number;
-    tx: number;
-    ty: number;
-    u: number;
-    vNorth: number;
-    lon: number;
-    lat: number;
-  }> = [];
-  for (let row = 0; row < height; row++) {
-    const lat = height === 1 ? (north + south) * 0.5 : north - (row / (height - 1)) * (north - south);
-    const vGlobal = (90 - lat) / 180;
-    const fy = Math.max(0, Math.min(numY - 1e-9, vGlobal * numY));
-    const ty = Math.floor(fy);
-    const vNorth = fy - ty;
-
-    for (let col = 0; col < width; col++) {
-      const lon = width === 1 ? (west + east) * 0.5 : west + (col / (width - 1)) * (east - west);
-      const uGlobal = (lon + 180) / 360;
-      const fx = Math.max(0, Math.min(numX - 1e-9, uGlobal * numX));
-      const tx = Math.floor(fx);
-      const u = fx - tx;
-      cellRequests.push({ idx: row * width + col, tx, ty, u, vNorth, lon, lat });
-    }
-  }
-
   const uniqueTiles = new Map<string, ExtractedTile | null>();
+  const totalTiles = uniqueCoords.length;
+  const concurrency = Math.max(1, Math.floor(options.concurrency ?? 6));
+  let nextIdx = 0;
+  let loadedTiles = 0;
+
+  const worker = async (): Promise<void> => {
+    while (nextIdx < totalTiles) {
+      const item = uniqueCoords[nextIdx++]!;
+      uniqueTiles.set(item.key, await getTile(item.tx, item.ty));
+      loadedTiles++;
+      options.onProgress?.(loadedTiles, totalTiles);
+    }
+  };
+
   await Promise.all(
-    [...new Set(cellRequests.map((c) => `${c.tx}/${c.ty}`))].map(async (k) => {
-      const [txStr, tyStr] = k.split('/');
-      uniqueTiles.set(k, await getTile(Number(txStr), Number(tyStr)));
-    }),
+    Array.from({ length: Math.min(concurrency, totalTiles) }, () => worker()),
   );
 
   const heights = new Float32Array(width * height);

@@ -40,6 +40,10 @@ export interface SensorClipmapGridOptions {
   level?: number;
   /** Optional vertical geoid offset in metres or `(lonDeg, latDeg) => offsetMeters`. */
   geoidOffsetMeters?: number | ((lonDeg: number, latDeg: number) => number);
+  /** Maximum concurrent terrain tile fetches/decodes (default: `6`). */
+  concurrency?: number;
+  /** Optional progress callback invoked after each unique terrain tile resolves. */
+  onProgress?: (loadedTiles: number, totalTiles: number) => void;
 }
 
 /**
@@ -63,6 +67,8 @@ export async function sampleSensorClipmapGrid(
     height: size,
     level: options.level ?? 14,
     geoidOffsetMeters: options.geoidOffsetMeters,
+    concurrency: options.concurrency,
+    onProgress: options.onProgress,
   });
 }
 

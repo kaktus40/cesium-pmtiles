@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   Compression,
   createSqlJsHttpvfsAdapter,
+  createStaticSqlJsHttpvfsAdapter,
   decodeQuantizedMesh,
   flipY,
   installPMTilesResourceHook,
@@ -462,6 +463,31 @@ describe('3D Tiles Dual SubtilesetResolver (SQLite Range + Static sub/*.json)', 
       'sub/inline.json': { root: { geometricError: 1 } },
     });
     expect(inlineRes?.source).toBe('inline');
+
+    const staticAdapter = createStaticSqlJsHttpvfsAdapter({
+      workerUrl: 'https://cdn.example/sqlite.worker.js',
+      wasmUrl: 'https://cdn.example/sql-wasm.wasm',
+      requestChunkSize: 8192,
+      createDbWorker: async (fs, workerUrl, wasmUrl) => {
+        expect(workerUrl).toBe('https://cdn.example/sqlite.worker.js');
+        expect(wasmUrl).toBe('https://cdn.example/sql-wasm.wasm');
+        expect(fs[0]?.config).toEqual({
+          serverMode: 'full',
+          url: 'https://cdn.example/3dtiles/meta.sqlite',
+          requestChunkSize: 8192,
+        });
+        return {
+          db: {
+            query: async () => [{ data: '{"root":{"geometricError":42}}' }],
+          },
+        };
+      },
+    });
+    const staticSqlRes = await staticAdapter.querySubtileset(
+      'https://cdn.example/3dtiles/meta.sqlite',
+      'sub/test.json',
+    );
+    expect(staticSqlRes).toBe('{"root":{"geometricError":42}}');
 
     const sqliteRes = await resolver.resolve('sub/from_sqlite.json');
     expect(sqliteRes?.source).toBe('sqlite');

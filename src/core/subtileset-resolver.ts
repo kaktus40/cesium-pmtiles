@@ -231,3 +231,79 @@ export function createSqlJsHttpvfsAdapter(
     },
   };
 }
+
+/**
+ * Minimal structural signature of `sql.js-httpvfs`'s `createDbWorker`.
+ */
+export type CreateDbWorkerFn = (
+  filesystem: Array<{
+    from: 'inline';
+    config: {
+      serverMode: 'full';
+      url: string;
+      requestChunkSize: number;
+    };
+  }>,
+  workerUrl: string,
+  wasmUrl: string,
+) => Promise<SqlJsHttpvfsWorkerLike>;
+
+/** Options for {@link createStaticSqlJsHttpvfsAdapter}. */
+export interface StaticSqlJsHttpvfsOptions {
+  /** URL to `sqlite.worker.js` from `sql.js-httpvfs`. */
+  workerUrl: string;
+  /** URL to `sql-wasm.wasm` from `sql.js-httpvfs`. */
+  wasmUrl: string;
+  /**
+   * `createDbWorker` function imported from `sql.js-httpvfs` (optional when
+   * `sql.js-httpvfs` is resolvable by the caller's bundler/importmap).
+   */
+  createDbWorker?: CreateDbWorkerFn;
+  /** HTTP Range chunk size in bytes (default: `4096`). */
+  requestChunkSize?: number;
+  /** Optional SQL query returning a `data` column (default: `SELECT data FROM subtilesets WHERE uri = ? LIMIT 1`). */
+  sql?: string;
+}
+
+/**
+ * Turnkey `meta_sqlite` adapter for static HTML hosting (no backend PHP/Node
+ * required): configures `sql.js-httpvfs` in `serverMode: 'full'` with a single
+ * call and delegates to {@link createSqlJsHttpvfsAdapter}.
+ */
+export function createStaticSqlJsHttpvfsAdapter(
+  options: StaticSqlJsHttpvfsOptions,
+): SqliteRangeAdapter {
+  const chunkSize = options.requestChunkSize ?? 4096;
+  return createSqlJsHttpvfsAdapter({
+    sql: options.sql,
+    createWorker: async (sqliteUrl: string) => {
+      let createDbWorker = options.createDbWorker;
+      if (!createDbWorker) {
+        const modName = 'sql.js-httpvfs';
+        const mod = (await import(/* @vite-ignore */ modName)) as {
+          createDbWorker?: CreateDbWorkerFn;
+        };
+        if (typeof mod.createDbWorker !== 'function') {
+          throw new Error(
+            'createStaticSqlJsHttpvfsAdapter: pass `createDbWorker` from `sql.js-httpvfs` or ensure `sql.js-httpvfs` is importable.',
+          );
+        }
+        createDbWorker = mod.createDbWorker;
+      }
+      return createDbWorker(
+        [
+          {
+            from: 'inline',
+            config: {
+              serverMode: 'full',
+              url: sqliteUrl,
+              requestChunkSize: chunkSize,
+            },
+          },
+        ],
+        options.workerUrl,
+        options.wasmUrl,
+      );
+    },
+  });
+}
