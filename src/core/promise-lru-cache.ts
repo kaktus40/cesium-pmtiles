@@ -77,6 +77,11 @@ export class PromiseLruCache<V> {
     return this.map.size;
   }
 
+  /** Return whether `key` is currently cached without altering LRU order. */
+  has(key: string): boolean {
+    return this.map.has(key);
+  }
+
   /**
    * The cached promise for `key`, if any — refreshing its recency.
    * Used by call sites that must distinguish hits from misses for
@@ -160,6 +165,18 @@ export class PromiseLruCache<V> {
     let removed = 0;
     for (const key of [...this.map.keys()]) {
       if (key.startsWith(prefix) && this.removeEntry(key, true)) removed++;
+    }
+    return removed;
+  }
+
+  /**
+   * Remove every entry for which `shouldRemove(key)` returns `true`,
+   * notifying `onEvict` for each removed entry. Returns the removed count.
+   */
+  prune(shouldRemove: (key: string) => boolean): number {
+    let removed = 0;
+    for (const key of [...this.map.keys()]) {
+      if (shouldRemove(key) && this.removeEntry(key, true)) removed++;
     }
     return removed;
   }

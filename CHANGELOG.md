@@ -12,6 +12,15 @@ Trusted Publishing with `--provenance`). Note that npm only ever carried
 
 ## [Unreleased]
 
+## [0.6.5] — 2026-12-30
+
+### Added
+
+- **Selective spatial cache management** on `ShardedPMTilesSource` (`pruneCacheOutsideBounds`,
+  `clearCache`, `getCacheStats`) and `RangeFetcher` (`clearPersistentCache`,
+  `getPersistentCacheStats`), plus `maxZoom` hard ceiling on `sampleElevationGrid` /
+  `sampleSensorClipmapGrid`.
+
 ## [0.6.4] — 2026-12-25
 
 ### Added

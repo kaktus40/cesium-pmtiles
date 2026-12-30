@@ -52,6 +52,11 @@ export interface ElevationGridOptions {
   /** Optional pyramid zoom level (defaults to `provider.maximumLevel`). */
   level?: number;
   /**
+   * Optional hard zoom ceiling (e.g. `maxZoom: 11`) so wide RF queries
+   * (e.g. 80 km) stay on lightweight intermediate tiles and never read 1 m tiles.
+   */
+  maxZoom?: number;
+  /**
    * Optional vertical datum / geoid undulation offset in metres added to
    * sampled heights (`H_ellipsoidal = H_orthometric + geoidOffsetMeters`).
    */
@@ -221,11 +226,17 @@ async function prepareGridPlan(options: ElevationGridOptions): Promise<{
     typeof provider.maximumLevel === 'number' && Number.isFinite(provider.maximumLevel)
       ? provider.maximumLevel
       : undefined;
-  const requestedLevel = options.level ?? maxLevel ?? 14;
+  const ceiling =
+    maxLevel !== undefined && options.maxZoom !== undefined
+      ? Math.min(maxLevel, Math.floor(options.maxZoom))
+      : options.maxZoom !== undefined
+        ? Math.floor(options.maxZoom)
+        : maxLevel;
+  const requestedLevel = options.level ?? ceiling ?? 14;
   const level = Math.max(
     0,
-    maxLevel !== undefined
-      ? Math.min(maxLevel, Math.floor(requestedLevel))
+    ceiling !== undefined
+      ? Math.min(ceiling, Math.floor(requestedLevel))
       : Math.floor(requestedLevel),
   );
   const grid = tileGridBounds(provider.tilingScheme, level, 'geographic');

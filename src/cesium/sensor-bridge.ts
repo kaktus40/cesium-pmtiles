@@ -38,6 +38,8 @@ export interface SensorClipmapGridOptions {
   resolution?: number;
   /** Terrain zoom level passed to `sampleElevationGrid` (default: `14`). */
   level?: number;
+  /** Optional hard zoom ceiling forwarded to `sampleElevationGrid`. */
+  maxZoom?: number;
   /** Optional vertical geoid offset in metres or `(lonDeg, latDeg) => offsetMeters`. */
   geoidOffsetMeters?: number | ((lonDeg: number, latDeg: number) => number);
   /** Maximum concurrent terrain tile fetches/decodes (default: `6`). */
@@ -66,6 +68,7 @@ export async function sampleSensorClipmapGrid(
     width: size,
     height: size,
     level: options.level ?? 14,
+    maxZoom: options.maxZoom,
     geoidOffsetMeters: options.geoidOffsetMeters,
     concurrency: options.concurrency,
     onProgress: options.onProgress,

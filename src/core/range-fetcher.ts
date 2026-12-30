@@ -124,6 +124,8 @@ export class RangeFetcher {
     return this._httpCallCount;
   }
 
+  private persistentEntriesCount = 0;
+
   constructor(
     private readonly fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
     maxConcurrency = 6,
@@ -131,6 +133,22 @@ export class RangeFetcher {
     private readonly auth?: RangeAuthOptions,
   ) {
     this.maxConcurrency = maxConcurrency;
+  }
+
+  /** Clear all entries from the persistent byte-range cache (if configured). */
+  async clearPersistentCache(): Promise<void> {
+    this.persistentEntriesCount = 0;
+    if (this.persistentCache) {
+      await this.persistentCache.clear?.();
+    }
+  }
+
+  /** Return persistent cache status and approximate entry count written in this session. */
+  getPersistentCacheStats(): { enabled: boolean; persistentEntries?: number } {
+    if (!this.persistentCache) {
+      return { enabled: false };
+    }
+    return { enabled: true, persistentEntries: this.persistentEntriesCount };
   }
 
   private async runQueued(item: {
@@ -355,6 +373,7 @@ export class RangeFetcher {
       try {
         const result = await this.executeOnce(url, start, end, options);
         if (result && result.status === 206 && usePersistentCache && this.persistentCache) {
+          this.persistentEntriesCount++;
           void this.persistentCache.put(cacheKey, result.data.slice(0));
         }
         return result;

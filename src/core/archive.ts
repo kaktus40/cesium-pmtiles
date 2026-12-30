@@ -201,6 +201,9 @@ export class PMTilesArchive {
   /** Raw tile payloads cached as promises (`tileCacheSize` entries max). */
   private readonly tileCache: PromiseLruCache<TileResponse | null>;
   private readonly tileCacheSize: number;
+  private readonly tileByteSizes = new Map<string, number>();
+  private tileCacheHits = 0;
+  private tileCacheMisses = 0;
   private readonly decompressFallback?: DecompressFn;
 
   private header: PMTilesHeader | null = null;
@@ -260,7 +263,50 @@ export class PMTilesArchive {
     this.metadataCache = undefined;
     this.initPromise = null;
     this.leafCache.clear();
+    this.clearTileCache();
+  }
+
+  /** Clear all in-memory cached tile payloads for this archive. */
+  clearTileCache(): void {
     this.tileCache.clear();
+    this.tileByteSizes.clear();
+  }
+
+  /**
+   * Prune in-memory cached tiles for which `keepPredicate(tileId)` returns `false`.
+   */
+  pruneTileCache(keepPredicate: (tileId: bigint) => boolean): { removed: number; kept: number } {
+    const removed = this.tileCache.prune((key) => {
+      const keep = keepPredicate(BigInt(key));
+      if (!keep) {
+        this.tileByteSizes.delete(key);
+      }
+      return !keep;
+    });
+    return { removed, kept: this.tileCache.size };
+  }
+
+  /** Return in-memory tile cache entry count, exact payload bytes, and hit/miss counters. */
+  getTileCacheStats(): {
+    memoryEntries: number;
+    memoryBytes: number;
+    hits: number;
+    misses: number;
+  } {
+    let memoryBytes = 0;
+    for (const [key, bytes] of this.tileByteSizes) {
+      if (this.tileCache.has(key)) {
+        memoryBytes += bytes;
+      } else {
+        this.tileByteSizes.delete(key);
+      }
+    }
+    return {
+      memoryEntries: this.tileCache.size,
+      memoryBytes,
+      hits: this.tileCacheHits,
+      misses: this.tileCacheMisses,
+    };
   }
 
   async getHeader(): Promise<PMTilesHeader> {
@@ -323,8 +369,19 @@ export class PMTilesArchive {
         return this.resolveTile(tileId);
       }
       const key = tileId.toString();
+      if (this.tileCache.get(key)) {
+        this.tileCacheHits++;
+      } else {
+        this.tileCacheMisses++;
+      }
       // The cache evicts absences (`null`) and failures itself.
-      return this.tileCache.getOrLoad(key, () => this.resolveTile(tileId));
+      return this.tileCache.getOrLoad(key, async () => {
+        const res = await this.resolveTile(tileId);
+        if (res && this.tileCache.has(key)) {
+          this.tileByteSizes.set(key, res.data.byteLength);
+        }
+        return res;
+      });
     });
   }
 

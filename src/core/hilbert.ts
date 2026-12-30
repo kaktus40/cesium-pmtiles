@@ -37,6 +37,46 @@ export function zxyToTileId(z: number, x: number, y: number): bigint {
 }
 
 /**
+ * Convert a PMTiles v3 Hilbert curve `tile_id` (`BigInt`) back to `(z, x, y)`
+ * tile coordinates. Safe for zoom levels z >= 16 where `tile_id` exceeds 2^32.
+ */
+export function tileIdToZxy(tileId: bigint): { z: number; x: number; y: number } {
+  if (tileId < 0n) {
+    throw new RangeError(`Invalid tileId: ${tileId}`);
+  }
+  let acc = 0n;
+  for (let z = 0; z <= 31; z++) {
+    const numTiles = 1n << (2n * BigInt(z));
+    if (tileId < acc + numTiles) {
+      const d = tileId - acc;
+      const n = 1n << BigInt(z);
+      let tx = 0n;
+      let ty = 0n;
+      let t = d;
+      for (let s = 1n; s < n; s <<= 1n) {
+        const rx = 1n & (t >> 1n);
+        const ry = 1n & (t ^ rx);
+        if (ry === 0n) {
+          if (rx === 1n) {
+            tx = s - 1n - tx;
+            ty = s - 1n - ty;
+          }
+          const tmp = tx;
+          tx = ty;
+          ty = tmp;
+        }
+        tx += s * rx;
+        ty += s * ry;
+        t >>= 2n;
+      }
+      return { z, x: Number(tx), y: Number(ty) };
+    }
+    acc += numTiles;
+  }
+  throw new RangeError(`tileId exceeds maximum zoom level 31: ${tileId}`);
+}
+
+/**
  * Flip Y coordinate between TMS (bottom-left origin) and XYZ (top-left origin).
  */
 export function flipY(z: number, y: number): number {

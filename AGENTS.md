@@ -13,6 +13,7 @@ Every feature, refactor, or fix **MUST** satisfy all gates below **before** any 
 ## 2. Code Maintainability & Modularity
 
 - **File size & cohesion**: keep source files focused and readable (target **< 600 lines** per source file). Split any substantial feature into coherent modules organized by responsibility (for example: `core/` for PMTiles/sharding logic, `cesium/` for CesiumJS providers/hooks, `sw/` for Service Worker routing, and small focused files such as `archive.ts`, `range-fetcher.ts`, `hilbert.ts`, `subtileset-resolver.ts`).
+- **Strict Separation of Concerns (SoC)**: each module must own a single, well-defined layer of responsibility. Never mix CesiumJS provider/resource-hook logic, Service Worker routing, or DOM/UI concerns into `src/core/` (and keep `src/entries/pmtiles.ts` free of COG decoder code, verified by `npm run test:bundle`).
 - **Module-level header comment**: every TypeScript source file must start with a short header comment explaining its purpose, its role in the data flow, and its key design decisions/invariants.
 - **Comprehensive TSDoc (`/** ... */`)**: every exported function, class, interface, type, enum (and non-trivial internal helper/field) must have a TSDoc comment specifying intent, inputs/outputs, units (bytes, milliseconds, degrees, radians, zoom levels, tile coordinates), and important invariants (for example: `BigInt` byte offsets/tile IDs, HTTP `Range`/`206` semantics, TMS vs XYZ Y scheme, shard routing `x % shard_count`, gzip detection).
 - **Reuse & deduplication**: avoid duplicating logic; reuse existing helpers and abstractions across `src/core`, `src/cesium`, and `src/sw` (for example URL/path resolution, Y-scheme handling, range reads, and PMTiles metadata/resource resolution).
@@ -28,6 +29,7 @@ Every new feature, API, option, or integration mode must update the relevant doc
   - Keep examples runnable against the included demo (`examples/cesium-demo/` + `examples/pmtiles_demo/`) when possible.
 - **Zero-Prerequisite Developer Documentation** (`docs/DEVELOPER_GUIDE.md`):
   - Explain **why** the feature exists and the underlying web/GIS/3D concepts in plain, accessible words for a developer with no prior domain background (HTTP byte ranges, PMTiles directory structure, Hilbert tile IDs, TMS vs XYZ, quantized-mesh terrain, 3D Tiles/GLB resources, Service Workers, CORS/ETag/Cache-Control), linking to the exact source modules.
+  - **All acronyms and abbreviations MUST be expanded, explained, and illustrated**: never leave an unexplained acronym (such as `PMTiles`, `COG`, `HTTP Range`, `TMS`, `XYZ`, `COPC`, `MVT`, `FGB`, `OPFS`, `IDB`, `SW`, `CORS`, `ETag`, `STAC`, `NDVI`, `DEM`, `WGS84`, `CRS`, `EPSG`, `LRU`). Every acronym must be written out in full on first use, explained in plain language, and accompanied by a concrete example or visual illustration.
 - **Diagrams & Visuals**:
   - Whenever a new pipeline step or architectural concept is introduced, update or add a clear diagram/visual (for example a Mermaid diagram in docs/README or an updated image asset) and make sure it matches the implemented behavior.
 
@@ -67,3 +69,20 @@ Run and verify (0 errors, 0 failing tests) before every commit or release:
    - Run `npm pack --dry-run` and inspect the packaged contents.
    - Run the publish dry-run flow appropriate for the release process.
 9. Never run `git push` or `npm publish` without an explicit request from the user.
+
+---
+
+## 7. Mandatory Two-Pass Self-Critique, Optimization & Documentation Gate
+
+Every non-trivial feature, bugfix, or ticket **MUST** undergo **at least two full review-and-validation passes** before presenting final validation or preparing a release:
+
+1. **Pass 1 (Implementation + Initial Tests + Initial Docs)**:
+   - Implement the feature/fix following modularity (`< 600` lines/file target), SoC, and zero duplication.
+   - Update user documentation (`README.md`, `docs/USER_GUIDE.md`) and zero-prerequisite developer documentation (`docs/DEVELOPER_GUIDE.md`, expanding every acronym and adding diagrams) alongside the code so documentation stays aligned from the first pass.
+   - Add unit tests (`tests/`) covering both default/disabled and new/enabled paths.
+   - Run `npm run typecheck && npm run lint && npm run test:coverage && npm run build && npm run test:bundle`.
+2. **Pass 2 (Systematic Self-Critique, Bug Hunt, Optimization & Documentation Alignment)**:
+   - Re-read the full diff critically to hunt for edge-case bugs, memory leaks, cache/byte-accounting inconsistencies, and performance bottlenecks.
+   - Apply all identified fixes, performance optimizations, and modular refactors.
+   - Re-align and enrich all documentation (`README.md`, `docs/USER_GUIDE.md`, `docs/DEVELOPER_GUIDE.md`, `CHANGELOG.md`) in English so every optimization, edge case, acronym, and diagram reflects the final code for zero-prerequisite developers.
+   - Re-run the full verification gate (`npm run typecheck && npm run lint && npm run test:coverage && npm run build && npm run test:bundle`) **after the final edit** and confirm 0 errors/0 failures before presenting the summary and visual testbook.

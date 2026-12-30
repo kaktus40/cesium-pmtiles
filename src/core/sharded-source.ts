@@ -14,7 +14,7 @@
  * clears archive caches, the subtileset cache, and the metadata cache.
  */
 import { PMTilesArchive } from './archive';
-import { flipY, zxyToTileId } from './hilbert';
+import { flipY, tileIdToZxy, zxyToTileId } from './hilbert';
 import { OpfsRangeCache, PersistentRangeCache, isOpfsSupported } from './opfs-cache';
 import { PromiseLruCache } from './promise-lru-cache';
 import { RangeFetcher } from './range-fetcher';
@@ -74,6 +74,71 @@ function resolvePersistentCache(
  * Unified PMTiles v3 source supporting both single `.pmtiles` archives
  * and multi-shard `<stem>.shards.json` manifests routed by `x % shard_count`.
  */
+/** Geographic bounding box in WGS84 degrees for cache pruning. */
+export interface GeoBounds {
+  west: number;
+  south: number;
+  east: number;
+  north: number;
+}
+
+/** Options for {@link ShardedPMTilesSource.pruneCacheOutsideBounds}. */
+export interface PruneCacheOptions {
+  /** Keep all overview tiles at `z <= minZoom` even outside `bounds` (default: `-1`, none). */
+  minZoom?: number;
+  /** Keep persistent OPFS/IDB cache untouched and prune in-memory caches only (default: `true`). */
+  keepMemoryOnly?: boolean;
+  /** Tile grid projection used to map `(z, x, y)` to degrees (auto-detected from `tileFormat` if omitted). */
+  tilingScheme?: 'web-mercator' | 'geographic';
+}
+
+/** Summary returned by {@link ShardedPMTilesSource.pruneCacheOutsideBounds}. */
+export interface PruneCacheResult {
+  removedMemoryEntries: number;
+  keptMemoryEntries: number;
+  clearedPersistent: boolean;
+}
+
+/** Cache scope accepted by {@link ShardedPMTilesSource.clearCache}. */
+export type CacheScope = 'memory' | 'persistent' | 'all';
+
+/** Memory and persistent cache statistics returned by {@link ShardedPMTilesSource.getCacheStats}. */
+export interface CacheStats {
+  memoryEntries: number;
+  memoryBytes: number;
+  persistentEntries?: number;
+  hits: number;
+  misses: number;
+}
+
+function tileIntersectsBounds(
+  z: number,
+  x: number,
+  xyzY: number,
+  bounds: GeoBounds,
+  scheme: 'web-mercator' | 'geographic',
+): boolean {
+  if (scheme === 'geographic') {
+    const numX = 2 ** (z + 1);
+    const numY = 2 ** z;
+    const west = (x / numX) * 360 - 180;
+    const east = ((x + 1) / numX) * 360 - 180;
+    const north = 90 - (xyzY / numY) * 180;
+    const south = 90 - ((xyzY + 1) / numY) * 180;
+    return east >= bounds.west && west <= bounds.east && north >= bounds.south && south <= bounds.north;
+  }
+  const n = 2 ** z;
+  const west = (x / n) * 360 - 180;
+  const east = ((x + 1) / n) * 360 - 180;
+  const mercLat = (ty: number): number => {
+    const rad = Math.atan(Math.sinh(Math.PI * (1 - (2 * ty) / n)));
+    return (rad * 180) / Math.PI;
+  };
+  const north = mercLat(xyzY);
+  const south = mercLat(xyzY + 1);
+  return east >= bounds.west && west <= bounds.east && north >= bounds.south && south <= bounds.north;
+}
+
 export class ShardedPMTilesSource {
   private readonly fetcher: RangeFetcher;
   private readonly fetchImpl: typeof fetch;
@@ -265,6 +330,83 @@ export class ShardedPMTilesSource {
     }
     this.subtilesetResolver?.clearCache();
     this.metadataResourceCache.clear();
+  }
+
+  /**
+   * Prune cached tiles outside `bounds` (in WGS84 degrees) while optionally
+   * retaining overview levels `z <= minZoom`.
+   */
+  async pruneCacheOutsideBounds(
+    bounds: GeoBounds,
+    options: PruneCacheOptions = {},
+  ): Promise<PruneCacheResult> {
+    const minZoom = options.minZoom ?? -1;
+    const scheme =
+      options.tilingScheme ??
+      (this.config.tileFormat === 'terrain' ? 'geographic' : 'web-mercator');
+
+    let removedMemoryEntries = 0;
+    let keptMemoryEntries = 0;
+
+    for (const archive of this.archives) {
+      const res = archive.pruneTileCache((tileId) => {
+        const { z, x, y } = tileIdToZxy(tileId);
+        if (z <= minZoom) return true;
+        const xyzY = this.yScheme === 'tms' ? flipY(z, y) : y;
+        return tileIntersectsBounds(z, x, xyzY, bounds, scheme);
+      });
+      removedMemoryEntries += res.removed;
+      keptMemoryEntries += res.kept;
+    }
+
+    let clearedPersistent = false;
+    if (options.keepMemoryOnly === false) {
+      await this.fetcher.clearPersistentCache();
+      clearedPersistent = true;
+    }
+
+    return { removedMemoryEntries, keptMemoryEntries, clearedPersistent };
+  }
+
+  /**
+   * Purge cached tiles by scope (`'memory'`, `'persistent'`, or `'all'`).
+   */
+  async clearCache(scope: CacheScope = 'all'): Promise<void> {
+    if (scope === 'memory' || scope === 'all') {
+      for (const archive of this.archives) {
+        archive.clearTileCache();
+      }
+      this.subtilesetResolver?.clearCache();
+      this.metadataResourceCache.clear();
+    }
+    if (scope === 'persistent' || scope === 'all') {
+      await this.fetcher.clearPersistentCache();
+    }
+  }
+
+  /**
+   * Return aggregated in-memory and persistent cache statistics across all shards.
+   */
+  getCacheStats(): CacheStats {
+    let memoryEntries = 0;
+    let memoryBytes = 0;
+    let hits = 0;
+    let misses = 0;
+    for (const archive of this.archives) {
+      const s = archive.getTileCacheStats();
+      memoryEntries += s.memoryEntries;
+      memoryBytes += s.memoryBytes;
+      hits += s.hits;
+      misses += s.misses;
+    }
+    const persistent = this.fetcher.getPersistentCacheStats();
+    return {
+      memoryEntries,
+      memoryBytes,
+      ...(persistent.enabled ? { persistentEntries: persistent.persistentEntries } : {}),
+      hits,
+      misses,
+    };
   }
 
   /**
