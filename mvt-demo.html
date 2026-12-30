@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>cesium-pmtiles — MVT Vector Overlay &amp; pickFeatures Demo</title>
+  <link rel="stylesheet" href="./cesium/Widgets/widgets.css" />
+  <style>
+    html, body, #cesiumContainer { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; background: #0b1020; font-family: system-ui, -apple-system, sans-serif; }
+    #hud {
+      position: absolute; top: 12px; left: 12px; z-index: 10; max-width: 420px;
+      background: rgba(15, 23, 42, 0.88); color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 10px; padding: 12px 14px; font-size: 13px; line-height: 1.45; backdrop-filter: blur(8px);
+    }
+    #hud h1 { margin: 0 0 6px; font-size: 15px; color: #38bdf8; }
+    #hud .status { color: #cbd5e1; margin-top: 6px; }
+  </style>
+  <script>window.CESIUM_BASE_URL = './cesium/';</script>
+  <script src="./cesium/Cesium.js"></script>
+</head>
+<body>
+  <div id="cesiumContainer"></div>
+  <div id="hud">
+    <h1>PMTilesVectorImageryProvider (MVT + pickFeatures)</h1>
+    <div id="status" class="status">Click the blue Champ-de-Mars zone or Eiffel Tower marker to trigger <code>pickFeatures()</code>.</div>
+  </div>
+  <script type="module">
+    import {
+      ShardedPMTilesSource,
+      PMTilesTerrainProvider,
+      PMTilesImageryProvider,
+      PMTilesVectorImageryProvider,
+      createOfflineViewer,
+    } from './dist/index.js';
+
+    const statusEl = document.getElementById('status');
+    const isPages = location.hostname.endsWith('.github.io');
+    const DATA_BASE = isPages
+      ? 'https://pub-0b615742871545cc87052e2450dd9f44.r2.dev/data'
+      : './data';
+
+    // Minimal MVT v2 encoder for 1 synthetic tile over Paris (z=14, x=8296, y=5635)
+    function encodeVarint(v) {
+      const out = [];
+      let n = v >>> 0;
+      while (n >= 0x80) { out.push((n & 0x7f) | 0x80); n >>>= 7; }
+      out.push(n);
+      return out;
+    }
+    function zz(v) { return ((v << 1) ^ (v >> 31)) >>> 0; }
+    function cmd(id, count) { return (id & 7) | (count << 3); }
+    function fieldBytes(num, bytes) { return [...encodeVarint((num << 3) | 2), ...encodeVarint(bytes.length), ...bytes]; }
+    function fieldVarint(num, v) { return [...encodeVarint((num << 3) | 0), ...encodeVarint(v)]; }
+    function fieldPacked(num, vals) {
+      const b = [];
+      for (const v of vals) b.push(...encodeVarint(v));
+      return fieldBytes(num, b);
+    }
+    function strVal(s) { return fieldBytes(1, Array.from(new TextEncoder().encode(s))); }
+    function buildParisMvtTile() {
+      // Feature 1: Polygon covering central Champ-de-Mars in tile [0..4096]
+      const polyGeom = [cmd(1, 1), zz(900), zz(1400), cmd(2, 3), zz(1600), zz(0), zz(0), zz(1800), zz(-1600), zz(0), cmd(7, 1)];
+      const polyFeat = [...fieldVarint(1, 1), ...fieldPacked(2, [0, 0]), ...fieldVarint(3, 3), ...fieldPacked(4, polyGeom)];
+      // Feature 2: Point at Eiffel Tower inside tile
+      const ptGeom = [cmd(1, 1), zz(1350), zz(1950)];
+      const ptFeat = [...fieldVarint(1, 2), ...fieldPacked(2, [0, 1]), ...fieldVarint(3, 1), ...fieldPacked(4, ptGeom)];
+      const layer = [
+        ...fieldVarint(15, 2),
+        ...fieldBytes(1, Array.from(new TextEncoder().encode('landmarks'))),
+        ...fieldBytes(2, polyFeat),
+        ...fieldBytes(2, ptFeat),
+        ...fieldBytes(3, Array.from(new TextEncoder().encode('name'))),
+        ...fieldBytes(4, strVal('Champ-de-Mars (MVT Polygon)')),
+        ...fieldBytes(4, strVal('Tour Eiffel (MVT Point)')),
+        ...fieldVarint(5, 4096),
+      ];
+      return new Uint8Array(fieldBytes(3, layer));
+    }
+
+    async function main() {
+      const terrainSource = new ShardedPMTilesSource({
+        url: `${DATA_BASE}/terrain_1m_z18.pmtiles`,
+        tileFormat: 'terrain',
+        yScheme: 'tms',
+      });
+      const imagerySource = new ShardedPMTilesSource({
+        url: `${DATA_BASE}/imagery_15cm_z18.shards.json`,
+        tileFormat: 'webp',
+        yScheme: 'tms',
+      });
+
+      const mvtTile = buildParisMvtTile();
+      const mockVectorSource = {
+        config: {},
+        init: async () => {},
+        getTile: async (z, x, y) => {
+          if (z === 14 && x === 8296 && y === 5635) {
+            return { data: mvtTile.buffer.slice(0), tileType: 1, tileCompression: 1, isGzipped: false };
+          }
+          return null;
+        },
+      };
+
+      const parisRect = Cesium.Rectangle.fromDegrees(2.199137, 48.806536, 2.485925, 48.915003);
+      const terrainProvider = new PMTilesTerrainProvider({ source: terrainSource, cesium: Cesium });
+      const imageryProvider = new PMTilesImageryProvider({
+        source: imagerySource,
+        cesium: Cesium,
+        minimumLevel: 0,
+        maximumLevel: 18,
+        rectangle: parisRect,
+      });
+      const vectorProvider = new PMTilesVectorImageryProvider({
+        source: mockVectorSource,
+        cesium: Cesium,
+        minimumLevel: 0,
+        maximumLevel: 14,
+        rectangle: parisRect,
+        layerStyles: {
+          landmarks: {
+            fillStyle: 'rgba(56, 189, 248, 0.35)',
+            strokeStyle: '#38bdf8',
+            lineWidth: 3,
+            pointRadius: 10,
+            textField: 'name',
+          },
+        },
+      });
+      await Promise.all([
+        terrainProvider.readyPromise,
+        imageryProvider.readyPromise,
+        vectorProvider.readyPromise,
+      ]);
+
+      const viewer = createOfflineViewer({
+        cesium: Cesium,
+        container: 'cesiumContainer',
+        terrainProvider,
+        imageryProvider: false,
+        viewerOptions: { infoBox: true, selectionIndicator: true, requestRenderMode: false },
+      });
+      viewer.imageryLayers.addImageryProvider(imageryProvider);
+      viewer.imageryLayers.addImageryProvider(vectorProvider);
+
+      viewer.camera.setView({
+        destination: Cesium.Cartesian3.fromDegrees(2.2945, 48.8565, 1600),
+        orientation: { heading: 0, pitch: Cesium.Math.toRadians(-65), roll: 0 },
+      });
+      statusEl.textContent = 'Ready — Click the blue Champ-de-Mars zone or Eiffel Tower marker to trigger pickFeatures().';
+
+      const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+      handler.setInputAction(async (movement) => {
+        const ray = viewer.camera.getPickRay(movement.position);
+        const features = await viewer.scene.imageryLayers.pickImageryLayerFeatures(ray, viewer.scene);
+        if (features && features.length > 0) {
+          viewer.selectedEntity = new Cesium.Entity({
+            name: features[0].name,
+            description: features[0].description,
+          });
+          statusEl.textContent = `Picked via MVT pickFeatures(): ${features.map((f) => f.name).join(', ')} (cacheHits=${vectorProvider.getStats().cacheHits})`;
+        } else {
+          statusEl.textContent = `No MVT feature at clicked point (cacheHits=${vectorProvider.getStats().cacheHits})`;
+        }
+      }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+    }
+
+    main().catch((err) => { statusEl.textContent = `Error: ${err?.message ?? err}`; });
+  </script>
+</body>
+</html>

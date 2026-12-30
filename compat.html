@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<!--
+  Compatibility page: probes the current browser with the library's own
+  `detectRuntimeCapabilities()` (`src/core/runtime-support.ts`, imported
+  from the built `dist/core/index.js`) and explains, per capability, which
+  cesium-pmtiles feature it gates. The headline row is ZSTD: COG tiles
+  compressed with TIFF compression 50000 decode only where a native
+  `DecompressionStream('zstd')` exists — there is deliberately no WASM
+  fallback, so this page is where a user learns to re-encode such COGs
+  with GDAL (DEFLATE) instead. No CesiumJS is loaded: the page renders
+  instantly and works even while the viewer bundle is unavailable. If the
+  library bundle has not been built, the probe reports that instead of
+  silently showing blanks.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Browser compatibility — cesium-pmtiles</title>
+  <style>
+    body { margin: 0; min-height: 100vh; font-family: system-ui, sans-serif; background: #0b1220; color: #e2e8f0; padding: 32px 16px; box-sizing: border-box; }
+    main { max-width: 860px; margin: 0 auto; }
+    nav { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 24px; font-size: 13px; }
+    nav a { color: #cfe3ff; text-decoration: none; border: 1px solid #263650; background: #111c2e; border-radius: 999px; padding: 6px 14px; }
+    h1 { font-size: 24px; margin: 0 0 8px; }
+    p { font-size: 13.5px; line-height: 1.6; color: #94a3b8; }
+    p code { color: #9db8dd; }
+    table { width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #1e293b; vertical-align: top; }
+    th { color: #7dd3fc; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
+    td.state { font-weight: 700; white-space: nowrap; width: 130px; }
+    td.state.ok { color: #4ade80; }
+    td.state.no { color: #fca5a5; }
+    td.why { color: #94a3b8; line-height: 1.55; }
+    td.why code { color: #9db8dd; }
+    #summary { margin-top: 18px; font-size: 13.5px; }
+  </style>
+</head>
+<body>
+  <main>
+    <nav>
+      <a href="index.html">Demo index</a>
+      <a href="paris.html">Phase 1 · Paris PMTiles</a>
+      <a href="cog.html">Phase 2 · COG streaming</a>
+      <a href="phase3.html">Phase 3 · Web Worker</a>
+      <a href="playground.html">Playground · any COG URL</a>
+    </nav>
+    <h1>Browser compatibility</h1>
+    <p>
+      Probed live in <strong>this</strong> browser by the library itself
+      (<code>detectRuntimeCapabilities()</code> from <code>cesium-pmtiles/core</code>).
+      Each row names the feature the capability gates — most importantly
+      <strong>ZSTD</strong>: COGs whose internal tiles use TIFF compression 50000
+      need a native <code>DecompressionStream('zstd')</code>. Where it is missing
+      (Firefox, Safari), re-encode the file with GDAL instead:
+      <code>gdal_translate -co COMPRESS=DEFLATE in.tif out.tif</code>.
+    </p>
+    <table>
+      <thead><tr><th>Capability</th><th>State</th><th>What it gates</th></tr></thead>
+      <tbody id="rows"><tr><td colspan="3">Probing…</td></tr></tbody>
+    </table>
+    <p id="summary" role="status"></p>
+    <p>
+      Hosting check next? The playground’s <strong>Test host</strong> button grades
+      any archive/COG URL for HTTP <code>206</code> Range + <code>Content-Range</code>
+      + CORS exposure (<code>diagnoseRangeHost()</code>) — see
+      <a href="playground.html" style="color:#7dd3fc">playground.html</a>.
+    </p>
+  </main>
+  <script type="module">
+    const ROW_DEFS = [
+      ['zstd', 'ZSTD COG tiles', 'Decodes COG internal tiles with TIFF compression 50000 (ZSTD). Without it, re-encode with GDAL: <code>gdal_translate -co COMPRESS=DEFLATE in.tif out.tif</code>.'],
+      ['gzip', 'Gzip streams', 'Decompresses gzip PMTiles tiles/archives via <code>DecompressionStream(\'gzip\')</code> (the library also ships a pure-JS gzip fallback).'],
+      ['deflate', 'Deflate streams', 'Decodes Deflate-compressed COG tiles (TIFF 8/32946) — the GDAL <code>COMPRESS=DEFLATE</code> path recommended above.'],
+      ['decompressionStream', 'DecompressionStream API', 'Foundation of the gzip/deflate/zstd probes above.'],
+      ['createImageBitmap', 'createImageBitmap', 'Required for JPEG/WebP-compressed COG tiles and for PMTiles imagery bitmaps.'],
+      ['offscreenCanvas', 'OffscreenCanvas', 'Lets COG Web Workers compose tile bitmaps worker-side and transfer them to the main thread (Phase 3 fast path).'],
+      ['indexedDb', 'IndexedDB', 'Enables the persistent COG cache (<code>?idbCache=1</code>) across page reloads; without it the cache is memory-only.'],
+      ['serviceWorker', 'Service Worker', 'Enables Mode A PMTiles routing through <code>pmtiles-sw.js</code> (Phase 1 default on secure origins).'],
+      ['webWorker', 'Web Worker', 'Enables Phase 3 off-main-thread COG decoding (<code>?worker=1</code>).'],
+      ['crossOriginIsolated', 'Cross-origin isolated', 'COOP/COEP deployment flag (enables e.g. SharedArrayBuffer); informational — no feature is gated on it.'],
+    ];
+
+    const tbody = document.getElementById('rows');
+    const summary = document.getElementById('summary');
+    tbody.replaceChildren();
+
+    let caps = null;
+    try {
+      const core = await import('./dist/core/index.js');
+      caps = core.detectRuntimeCapabilities();
+    } catch (error) {
+      summary.textContent =
+        'Could not load the built library (./dist/core/index.js) — run `npm run build` first. ' +
+        `(${error instanceof Error ? error.message : String(error)})`;
+    }
+
+    if (caps) {
+      for (const [key, label, why] of ROW_DEFS) {
+        const ok = caps[key] === true;
+        const tr = document.createElement('tr');
+        const tdName = document.createElement('td');
+        tdName.textContent = label;
+        const tdState = document.createElement('td');
+        tdState.className = `state ${ok ? 'ok' : 'no'}`;
+        tdState.textContent = ok ? '● Supported' : '○ Missing';
+        const tdWhy = document.createElement('td');
+        tdWhy.className = 'why';
+        tdWhy.innerHTML = why;
+        tr.append(tdName, tdState, tdWhy);
+        tbody.append(tr);
+      }
+      summary.textContent = caps.zstd
+        ? 'ZSTD-compressed COGs will decode in this browser.'
+        : 'ZSTD-compressed COGs will NOT decode in this browser — use DEFLATE/LZW/WebP COGs, or re-encode (see above). Every other COG compression works regardless.';
+    }
+  </script>
+</body>
+</html>

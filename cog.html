@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<!--
+  Phase 2 page — COG streaming, single-page host: the Cesium viewer
+  (viewer.html) is embedded below and every Phase 2 sub-case (Sentinel-2
+  bands, Sentinel-2 TCI, synthetic fixtures, JPEG/WebP-in-TIFF, integer/
+  float DEMs) is switched with the tabs in this same page. Each tab
+  explains its subtlety: what is non-obvious about that dataset and how
+  to read the result (stretch, ground-truth fixtures, codec behaviour).
+
+  Phase 2 decodes on the main thread. The same datasets decoded in a Web
+  Worker are Phase 3 and live on phase3.html. Every link here streams
+  COGs by HTTP Range fetched by the browser DIRECTLY from their origin —
+  no proxy anywhere — so this page works identically on localhost and
+  static hosting (GitHub Pages). Only CORS-enabled or same-origin COGs
+  are shipped (Sentinel-2 bucket: Access-Control-Allow-Origin: *;
+  bundled fixtures: same-origin /cog/). The Copernicus/WorldCover public
+  buckets disable CORS and are deliberately NOT linked (see User Guide
+  §6). There are NO PMTiles links on this page: Paris PMTiles is Phase 1
+  (paris.html). The Sentinel-2 tile covers Paris geographically — it is
+  still a Phase 2 COG example, not Phase 1.
+  Deep links: cog.html#sentinel-bands, #sentinel-tci, #synthetic,
+  #jpeg, #webp, #terrain-int16, #terrain-float64.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Phase 2 — COG streaming in CesiumJS — cesium-pmtiles</title>
+  <style>
+    html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; background: #111; color: #eee; }
+    body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+    header { padding: 10px 14px; background: #1b1b1f; border-bottom: 1px solid #333; flex: none; max-height: 48vh; overflow-y: auto; }
+    h1 { font-size: 16px; margin: 0; font-weight: 600; }
+    h2 { font-size: 13px; margin: 12px 0 6px; font-weight: 600; color: #9db8dd; }
+    p.intro { margin: 6px 0 0; font-size: 13px; color: #c9d1d9; max-width: 920px; line-height: 1.55; }
+    .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .tab {
+      color: #cfe3ff; border: 1px solid #3a4a63; padding: 6px 12px; border-radius: 999px;
+      font-size: 13px; background: #16202e; cursor: pointer; font-family: inherit;
+    }
+    .tab:hover { background: #1f2f47; }
+    .tab[aria-pressed="true"] { background: #2f6fed; border-color: #2f6fed; color: #fff; }
+    .page-link { color: #9db8dd; font-size: 13px; }
+    .info { margin-top: 10px; max-width: 920px; }
+    .info h3 { margin: 0 0 4px; font-size: 13.5px; color: #cfe3ff; }
+    .info p { margin: 0 0 6px; font-size: 12.5px; color: #c9d1d9; line-height: 1.55; }
+    .info ul { margin: 0 0 6px; padding-left: 18px; font-size: 12.5px; color: #aeb8c4; line-height: 1.55; }
+    .info .direct { font-size: 12px; color: #9aa3ad; }
+    .info .direct a { color: #9db8dd; }
+    .info code { color: #9db8dd; }
+    iframe#viewerFrame { flex: 1; width: 100%; min-height: 280px; border: 0; background: #000; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="row">
+      <h1 style="margin-right:auto">Phase 2 — COG streaming gallery</h1>
+      <a class="page-link" href="paris.html">← Phase 1 · Paris PMTiles</a>
+      <a class="page-link" href="phase3.html">Phase 3 · Web Worker →</a>
+      <a class="page-link" href="index.html">Demo index</a>
+    </div>
+    <p class="intro">
+      Phase 2 streams Cloud Optimized GeoTIFFs directly by HTTP Range — no backend
+      and no proxy, so this page works identically on localhost and on static hosting
+      (GitHub Pages). Imagery is reprojected live from each COG's native CRS
+      (EPSG:4326, or UTM / Web-Mercator for projected COGs); terrain COGs are numeric
+      single-band DEMs in EPSG:4326 streamed as heightmaps. Decoding runs on the
+      <strong>main thread</strong> here — the Web Worker variant is
+      <a class="page-link" href="phase3.html">Phase 3 (phase3.html)</a>. COG mode has
+      no 3D buildings, so the viewer hides those controls.
+    </p>
+
+    <h2>Sub-cases — switch here, stay on this page (each tab explains its subtlety)</h2>
+    <div class="row" id="presetTabs" role="group" aria-label="COG sub-case"></div>
+
+    <div class="info" aria-live="polite">
+      <h3 id="presetTitle"></h3>
+      <p id="presetSummary"></p>
+      <ul id="presetPoints"></ul>
+      <p class="direct">Direct viewer link (bookmarks / custom datasets): <a id="presetDirect" href="viewer.html"></a></p>
+    </div>
+  </header>
+
+  <iframe id="viewerFrame" title="Cesium viewer — COG streaming (Phase 2)" src="about:blank"></iframe>
+  <noscript><p style="padding:12px">This page embeds the Cesium viewer and needs JavaScript. Direct link: <a href="viewer.html">viewer.html</a></p></noscript>
+
+  <script>
+    const S2 = 'https://sentinel-cogs.s3.us-west-2.amazonaws.com/sentinel-s2-l2a-cogs/31/U/DP/2024/8/S2B_31UDP_20240805_0_L2A';
+    const qs = (obj) => new URLSearchParams(obj).toString();
+    // Fixtures live in the R2 bucket on GitHub Pages, same-origin locally.
+    const COG_BASE = location.hostname.endsWith('github.io') ? 'https://pub-0b615742871545cc87052e2450dd9f44.r2.dev/cog' : 'cog';
+
+    // Single source of truth for this page's sub-cases: `params` are the
+    // viewer.html query parameters (shared viewer, Phase 2 parameters
+    // only — no `worker=1` here; Phase 3 lives on phase3.html).
+    const PRESETS = {
+      'sentinel-bands': {
+        label: 'Sentinel-2 bands B04/B03/B02',
+        params: qs({
+          cogRed: `${S2}/B04.tif`, cogGreen: `${S2}/B03.tif`, cogBlue: `${S2}/B02.tif`, cogStretch: '3000',
+        }),
+        summary: 'Natural colour composed live from three separate uint16 reflectance COGs (UTM tile south of Paris, 5 Aug 2024) — no RGB file exists to download.',
+        points: [
+          'Subtlety — composition, not download: each output pixel fetches the matching location in 3 independent single-band COGs by Range and assembles R+G+B in the browser; the three files must share grid/extent/CRS (true for one Sentinel-2 acquisition) or the provider refuses to start.',
+          'Subtlety — stretch: samples are reflectance × 10000, so cogStretch=3000 maps reflectance 0.30 to white. Full-range 65535 would look almost black; too small a stretch burns out to white.',
+          'Subtlety — reprojection per pixel: the COGs are UTM (EPSG:32631) while Cesium tiles are Web-Mercator; every screen pixel is unprojected to lon/lat then projected to UTM metres and sampled.',
+          'Three CORS Range streams against the Sentinel-2 bucket (DevTools → Network shows 206s per band tile). Phase 3 reruns this exact composition in a Web Worker (phase3.html#sentinel-bands-worker).'
+        ]
+      },
+      'sentinel-tci': {
+        label: 'Sentinel-2 TCI (single file)',
+        params: qs({ cog: `${S2}/TCI.tif` }),
+        summary: 'The same acquisition as ESA’s pre-rendered 8-bit true-colour TCI.tif — one file instead of three.',
+        points: [
+          'Subtlety — who did the work: ESA already stretched and quantised to 8-bit RGB, so there is no stretch parameter and colours are “baked in” — compare with the bands tab to see the composition/stretch step you now skip.',
+          'Subtlety — reprojection remains: one UTM RGB COG, still sampled per pixel into Web-Mercator tiles (projected-COG path), just with a single Range stream instead of three.',
+          'Same tile, same date, same bucket: any visual difference vs the bands tab is stretch/quantisation, not geography.'
+        ]
+      },
+      synthetic: {
+        label: 'Synthetic fixtures (imagery + terrain)',
+        params: qs({ cog: `${COG_BASE}/test_imagery.cog.tif`, cogTerrain: `${COG_BASE}/test_terrain.cog.tif` }),
+        summary: 'Bundled ground-truth pair (San Francisco extent): a known gradient draped on known sine-wave terrain — the reference every decoder change is checked against.',
+        points: [
+          'Subtlety — known answer: imagery goes black (NW corner) → red (east edge), green (south edge), blue diagonal bands; if a colour/place is wrong, decoding — not the data — is at fault.',
+          'Subtlety — vertical exaggeration ×8: the synthetic DEM rises only −300…+500 m over ~230 km (slope < 1%), invisible at true scale, so the viewer exaggerates it.',
+          'Fully offline locally: same-origin /cog/ fixtures from serve-demo.mjs, no CORS involved — the fastest sanity check that Range streaming works at all (on GitHub Pages the same fixtures stream from the public R2 bucket instead).'
+        ]
+      },
+      jpeg: {
+        label: 'JPEG-in-TIFF imagery',
+        params: qs({ cog: `${COG_BASE}/test_jpeg.tif` }),
+        summary: 'A JPEG-compressed TIFF (compression 7, YCbCr): the browser’s own JPEG decoder decodes each internal COG tile.',
+        points: [
+          'Subtlety — codec-in-TIFF: TIFF stores JPEG tables (quantisation/Huffman, tag 347) beside each tile; the decoder splices them into a standalone JPEG stream per tile before handing it to createImageBitmap.',
+          'Subtlety — lossy by design: this Q95 fixture carries genuine JPEG artefacts around sharp edges; slight ringing ≠ decoding bug (the WebP sibling below is lossless).',
+          'Phase 3 counterpart (phase3.html#jpeg-worker) runs the same browser JPEG decoder inside the Web Worker.'
+        ]
+      },
+      webp: {
+        label: 'WebP-in-TIFF imagery',
+        params: qs({ cog: `${COG_BASE}/test_webp.tif` }),
+        summary: 'A lossless WebP-compressed TIFF (compression 50001) — a 64×64 image stretched over lon 0..64° / lat 0..64°.',
+        points: [
+          'Subtlety — pixel size is not resolution: 1° pixels mean heavy smoothing when zoomed in; the fixture exists to prove the WebP codec path, not image quality.',
+          'Subtlety — exact-boundary extent: edges sit exactly on the equator/prime meridian (0°), a known Cesium edge case for imagery rectangles — the provider insets its rectangle by ~1e-7° to avoid a rendering crash (see Developer Guide).',
+          'Lossless: unlike the JPEG sibling, decoded pixels are bit-exact. Phase 3 counterpart: phase3.html#webp-worker.'
+        ]
+      },
+      'terrain-int16': {
+        label: 'Int16 DEM terrain',
+        params: qs({ cog: `${COG_BASE}/test_imagery.cog.tif`, cogTerrain: `${COG_BASE}/test_terrain_int16_demo.cog.tif` }),
+        summary: 'The synthetic sine-wave DEM re-encoded as Int16 (same extent/heights as the Float32 original), with the gradient imagery draped — streamed as a Cesium heightmap.',
+        points: [
+          'What you should see: exactly the “Synthetic fixtures” picture — gradient draped on sine-wave relief (×8 exaggeration), camera framed on lon −122.60..−120.55 / lat 35.85..37.90 at ~270 km. Identical visuals are the proof: only the sample encoding changed.',
+          'Subtlety — type conversion: Int16 samples are rounded to the nearest metre and converted to Float32 heights (honouring scale/offset tags when present); nodata becomes “no height” holes rather than spikes. The blue globe outside the patch is empty — no DEM/imagery coverage there.',
+          'Why not the unit-test fixture (test_terrain_int16.tif)? It is a 64×64 linear ramp stretched over lon/lat 0..64° — perfect for exact-value decoder tests, but a featureless tilted plane on screen (relief invisible at globe scale). The demo uses this same-relief Int16 conversion instead (examples/generate-demo-terrain-fixtures.py).',
+          'Heightmap only: heights are resampled into Cesium HeightmapTerrainData — there is no on-the-fly quantized-mesh/TIN generation in the browser (that was removed as impractical; pre-tiled quantized-mesh PMTiles stay decoded as-is).'
+        ]
+      },
+      'terrain-float64': {
+        label: 'Float64 DEM terrain',
+        params: qs({ cog: `${COG_BASE}/test_imagery.cog.tif`, cogTerrain: `${COG_BASE}/test_terrain_float64_demo.cog.tif` }),
+        summary: 'The same sine-wave DEM stored as Float64 (exact values, no rounding), gradient imagery draped — the 64-bit sample path.',
+        points: [
+          'What you should see: again the identical “Synthetic fixtures” picture (same framing, same ×8 relief) — Float64 preserves the Float32 heights bit-for-bit, unlike Int16 rounding.',
+          'Subtlety — 64-bit samples: each height occupies 8 bytes (this file is ~3.4 MB vs 228 KB for Int16), so unrequested windows cost more — Range streaming fetches only the needed tiles/overviews, which is what keeps streaming cheap.',
+          'Same heightmap contract as Int16: EPSG:4326, single numeric band; the unit-test ramp fixture (test_terrain_float64.tif, 0..64°) is deliberately not used for display — see the Int16 tab.'
+        ]
+      }
+    };
+
+    const tabsEl = document.getElementById('presetTabs');
+    const frameEl = document.getElementById('viewerFrame');
+    const titleEl = document.getElementById('presetTitle');
+    const summaryEl = document.getElementById('presetSummary');
+    const pointsEl = document.getElementById('presetPoints');
+    const directEl = document.getElementById('presetDirect');
+    const buttons = new Map();
+
+    for (const [id, preset] of Object.entries(PRESETS)) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tab';
+      btn.textContent = preset.label;
+      btn.setAttribute('aria-pressed', 'false');
+      btn.addEventListener('click', () => selectPreset(id));
+      tabsEl.appendChild(btn);
+      buttons.set(id, btn);
+    }
+
+    function selectPreset(id) {
+      const preset = PRESETS[id] || PRESETS['sentinel-bands'];
+      for (const [btnId, btn] of buttons) {
+        btn.setAttribute('aria-pressed', btnId === id ? 'true' : 'false');
+      }
+      titleEl.textContent = preset.label;
+      summaryEl.textContent = preset.summary;
+      pointsEl.textContent = '';
+      for (const point of preset.points) {
+        const li = document.createElement('li');
+        li.textContent = point;
+        pointsEl.appendChild(li);
+      }
+      const viewerUrl = `viewer.html?${preset.params}`;
+      directEl.href = viewerUrl;
+      directEl.textContent = viewerUrl;
+      if (frameEl.getAttribute('src') !== viewerUrl) {
+        frameEl.src = viewerUrl;
+      }
+      history.replaceState(null, '', `#${id}`);
+    }
+
+    const initial = new URLSearchParams(location.search).get('preset') || location.hash.slice(1);
+    selectPreset(PRESETS[initial] ? initial : 'sentinel-bands');
+  </script>
+</body>
+</html>
